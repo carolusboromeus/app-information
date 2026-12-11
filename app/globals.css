@@ -150,13 +150,29 @@ main { min-height: calc(100vh - 10rem); padding-block: 2.1rem 3.5rem; }
 .collection-controls input { width: clamp(8rem, 22vw, 16rem); }
 .collection-controls select { min-width: 9rem; }
 .collection-controls input::placeholder { color: #5b6d65; }
+.collection-controls .release-sort-control { display: none; }
 .release-table { max-block-size: 38rem; overflow: auto; }
 .release-table:focus-visible { outline: 2px solid #386b32; outline-offset: -3px; }
 .release-table table { width: 100%; border-collapse: separate; border-spacing: 0; text-align: left; }
 .release-table th, .release-table td { border-top: 1px solid var(--line); padding: .9rem 1.1rem; }
-.release-table th:first-child { padding-left: 1.35rem; }
-.release-table thead th { position: sticky; inset-block-start: 0; z-index: 1; background: #f7f9f5; font-size: .875rem; font-weight: 650; color: var(--muted); }
-.release-table tbody th { font-weight: 600; }
+.release-table thead th { position: sticky; inset-block-start: 0; z-index: 1; background: #f7f9f5; font-size: .875rem; font-weight: 650; color: var(--muted); padding: 0; }
+.release-table thead button {
+  display: flex;
+  align-items: center;
+  gap: .4rem;
+  inline-size: 100%;
+  min-block-size: 2.75rem;
+  padding: .9rem 1.1rem;
+  text-align: left;
+  cursor: pointer;
+}
+.release-table thead th:first-child button { padding-left: 1.35rem; }
+.release-table thead button:hover, .release-table thead th[aria-sort] { color: var(--ink); }
+.release-table thead button:focus-visible { outline: 2px solid #386b32; outline-offset: -3px; }
+.release-sort-icon::before { content: '↕'; }
+.release-table th[aria-sort="ascending"] .release-sort-icon::before { content: '↑'; }
+.release-table th[aria-sort="descending"] .release-sort-icon::before { content: '↓'; }
+.release-table tbody th { font-weight: 600; padding-left: 1.35rem; }
 .release-table td { font-size: .9375rem; }
 .release-table tbody tr:hover { background: #fafbf8; }
 .row-category { display: block; font-size: .875rem; color: var(--muted); font-weight: 430; }
@@ -201,6 +217,7 @@ main { min-height: calc(100vh - 10rem); padding-block: 2.1rem 3.5rem; }
 }
 
 @container (max-width: 46rem) {
+  .collection-controls .release-sort-control { display: grid; }
   .release-table { display: none; }
   .release-cards { display: block; }
   .release-cards > li { border-top: 1px solid var(--line); padding: .9rem 1.35rem 1rem; }

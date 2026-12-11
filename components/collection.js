@@ -2,6 +2,7 @@
 
 import { useState } from 'react';
 import { formatDate } from './dashboard.js';
+import { releaseColumns, sortReleases } from './release-sort.js';
 
 function ReleaseStatus({ status }) {
   return (
@@ -11,14 +12,18 @@ function ReleaseStatus({ status }) {
   );
 }
 
-function ReleaseTable({ items }) {
+function ReleaseTable({ items, sort, onSort }) {
   return (
     <div className="release-table" tabIndex={0} role="region" aria-labelledby="release-table-caption">
       <table>
         <caption className="sr-only" id="release-table-caption">Monitored software releases</caption>
         <thead>
-          <tr>{['Technology', 'Channel', 'Latest version', 'Released', 'Status', 'Source'].map((heading) => (
-            <th key={heading} scope="col">{heading}</th>
+          <tr>{releaseColumns.map(({ key, label }) => (
+            <th key={key} scope="col" aria-sort={sort.column === key ? sort.direction : undefined}>
+              <button type="button" aria-description="Sortable" onClick={() => onSort(key)}>
+                {label}<span className="release-sort-icon" aria-hidden="true" />
+              </button>
+            </th>
           ))}</tr>
         </thead>
         <tbody>
@@ -93,19 +98,36 @@ function ContentList({ items, events }) {
 export default function Collection({ title, type, items, emptyMessage, filters, filterLabel }) {
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState('');
+  const [channel, setChannel] = useState('');
+  const [sort, setSort] = useState({ column: '', direction: 'ascending' });
+  const isReleases = type === 'releases';
+  const channels = isReleases ? [...new Set(items.map((item) => item.channel))].sort() : [];
+  const sortedColumn = releaseColumns.find(({ key }) => key === sort.column);
   const search = query.trim().toLowerCase();
   const visible = items.filter((item) => {
     const keys = [item.name, item.title, item.source, item.version, item.channel, item.category, item.region, item.location];
     const filterMatch = !filter || (filter === 'Online' ? item.online : (type === 'events' ? item.region : item.category) === filter);
-    return filterMatch && (!search || keys.some((value) => value?.toLowerCase().includes(search)));
+    const channelMatch = !isReleases || !channel || item.channel === channel;
+    return filterMatch && channelMatch && (!search || keys.some((value) => value?.toLowerCase().includes(search)));
   });
+  const orderedReleases = isReleases ? sortReleases(visible, sort) : visible;
+
+  function toggleSort(column) {
+    setSort((current) => ({
+      column,
+      direction: current.column === column && current.direction === 'ascending' ? 'descending' : 'ascending',
+    }));
+  }
 
   return (
     <section className="collection" aria-labelledby="collection-title">
       <div className="collection-heading">
         <div>
           <h2 id="collection-title">{title}</h2>
-          <p role="status">{visible.length} {visible.length === 1 ? 'result' : 'results'}</p>
+          <p role="status">
+            {visible.length} {visible.length === 1 ? 'result' : 'results'}
+            {isReleases && sortedColumn && <span className="sr-only">. Sorted by {sortedColumn.label}, {sort.direction}.</span>}
+          </p>
         </div>
         <div className="collection-controls">
           <label>
@@ -119,12 +141,38 @@ export default function Collection({ title, type, items, emptyMessage, filters, 
               {filters.map((value) => <option key={value}>{value}</option>)}
             </select>
           </label>
+          {isReleases && (
+            <>
+              <label>
+                <span>Channel</span>
+                <select value={channel} onChange={(event) => setChannel(event.target.value)}>
+                  <option value="">All channels</option>
+                  {channels.map((value) => <option key={value}>{value}</option>)}
+                </select>
+              </label>
+              <label className="release-sort-control">
+                <span>Sort by</span>
+                <select value={sort.column} onChange={(event) => setSort({ column: event.target.value, direction: 'ascending' })}>
+                  <option value="">Catalog order</option>
+                  {releaseColumns.map(({ key, label }) => <option key={key} value={key}>{label}</option>)}
+                </select>
+              </label>
+              <label className="release-sort-control">
+                <span>Sort order</span>
+                <select value={sort.direction} disabled={!sort.column}
+                  onChange={(event) => setSort({ column: sort.column, direction: event.target.value })}>
+                  <option value="ascending">Ascending</option>
+                  <option value="descending">Descending</option>
+                </select>
+              </label>
+            </>
+          )}
         </div>
       </div>
       {visible.length === 0 ? (
         <div className="empty-state">{items.length ? 'No results match your filters.' : emptyMessage}</div>
-      ) : type === 'releases' ? (
-        <><ReleaseTable items={visible} /><ReleaseCards items={visible} /></>
+      ) : isReleases ? (
+        <><ReleaseTable items={orderedReleases} sort={sort} onSort={toggleSort} /><ReleaseCards items={orderedReleases} /></>
       ) : (
         <ContentList items={visible} events={type === 'events'} />
       )}

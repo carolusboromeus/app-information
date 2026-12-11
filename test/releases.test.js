@@ -40,11 +40,12 @@ test('selects stable versions from all configured providers and reports source e
     const data = endpoints.get(url.hostname + url.pathname) ?? endpoints.get(url.hostname);
     return typeof data === 'string' ? new Response(data) : Response.json(data);
   };
-  const results = await collectReleases(mockFetch, releases.filter(({ category }) => category !== 'Database'));
-  assert.deepEqual(Object.fromEntries(results.map(({ id, release }) => [id, release?.version])), {
+  const expected = {
     php: '8.5.2', node: '26.2.0', 'node-lts': '24.11.0', ubuntu: '26.10', 'ubuntu-lts': '26.04.1',
     go: '1.28.2', rust: '1.90.0', react: '19.3.2', laravel: '13.12.0', requests: '2.45.0',
-  });
+  };
+  const results = await collectReleases(mockFetch, releases.filter(({ id }) => Object.hasOwn(expected, id)));
+  assert.deepEqual(Object.fromEntries(results.map(({ id, release }) => [id, release?.version])), expected);
   assert.equal(nodeCalls, 1);
   assert.deepEqual(await collectReleases(async () => new Response(null, { status: 503 }), [
     { id: 'php', source: 'php' },

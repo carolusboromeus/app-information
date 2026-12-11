@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { collectContent, parseFirstDates, parseIndonesianDate } from '../lib/content.js';
-import { contentItems, today } from '../lib/content-items.js';
+import { contentItems, contentSources, today } from '../lib/content-items.js';
 
 const now = new Date('2026-12-11T00:00:00Z');
 
@@ -31,14 +31,10 @@ test('reads cross-month event ranges and keeps date-only values in Jakarta', () 
 });
 
 test('parses source metadata, drops old events, and distinguishes drafts from policy', async () => {
+  const requestedHosts = new Set();
   const mockFetch = async (value) => {
     const url = new URL(value);
-    if (url.hostname === 'csirt.komdigi.go.id') return new Response(
-      `<article><h3>Security advisory</h3>
-        <div><p>RTW • 20 Nov 2026 14:18</p><a href="/content/advisory/detail">Selengkapnya</a></div>
-        <a href="/content/advisory/detail?ref=list">Baca Selengkapnya</a>
-      </article>`,
-    );
+    requestedHosts.add(url.hostname);
     if (url.hostname === 'jdih.komdigi.go.id') return new Response(inventory(
       regulation(123, 'Pelindungan Data Pribadi', '20-10-2026', '21-10-2026'),
     ));
@@ -54,106 +50,30 @@ test('parses source metadata, drops old events, and distinguishes drafts from po
     return new Response(null, { status: 404 });
   };
   const updates = await collectContent(mockFetch, now);
+  assert.deepEqual(requestedHosts, new Set(['jdih.komdigi.go.id', 'csrc.nist.gov', 'ciso.or.id', 'www.first.org']));
   assert.ok(Object.values(updates).every((source) => source.items !== null));
-  assert.equal(updates.komdigi.items.length, 1);
-  assert.equal(updates.komdigi.items[0].title, 'Security advisory');
   const news = contentItems({ sources: updates }, 'news', now);
-  assert.deepEqual(news.map(({ category }) => category), ['Standard', 'Advisory', 'Policy']);
+  assert.deepEqual(news.map(({ category }) => category), ['Standard', 'Policy']);
   assert.equal(news[0].draft, true);
-  assert.equal(news[1].publishedOn, '2026-11-20');
-  assert.equal(news[2].title, 'Pelindungan Data Pribadi');
+  assert.equal(news[1].publishedOn, '2026-10-21');
+  assert.equal(news[1].title, 'Pelindungan Data Pribadi');
   const events = contentItems({ sources: updates }, 'events', now);
   assert.deepEqual(events.map(({ title }) => title), ['Digital Security Forum', 'Future Conference']);
   assert.equal(events[0].online, true);
   assert.equal(events[1].location, 'Bangkok, TH');
 });
 
-test('uses CSIRT listing titles with machine-readable, numeric, or missing dates', async () => {
-  const visited = [];
-  const mockFetch = async (value) => {
-    const url = new URL(value);
-    if (url.hostname !== 'csirt.komdigi.go.id') return new Response(null, { status: 404 });
-    visited.push(url.pathname);
-    return new Response(`<section>
-      <article><a href="/content/dated/detail">Dated advisory</a><time datetime="2026-11-20">Friday</time></article>
-      <article><a href="/content/numeric/detail">Numeric advisory</a><p>Diunggah 22/11/2026</p></article>
-      <article><a href="/content/undated/detail">Undated advisory</a></article>
-      <article><a href="/content/future/detail">Future advisory</a><time datetime="2026-12-20">Soon</time></article>
-    </section>`);
-  };
-  const { komdigi } = await collectContent(mockFetch, now);
-  assert.deepEqual(visited, ['/content/peringatan-ancaman']);
-  assert.deepEqual(komdigi.items.map(({ title, publishedOn }) => [title, publishedOn]), [
-    ['Dated advisory', '2026-11-20'],
-    ['Numeric advisory', '2026-11-22'],
-    ['Undated advisory', null],
-  ]);
-});
-
-test('completes missing CSIRT titles with listing detail links and reports stage totals', async (t) => {
-  const log = t.mock.method(console, 'info', () => {});
-  const visited = [];
-  const mockFetch = async (value) => {
-    const { hostname, pathname } = new URL(value);
-    if (hostname !== 'csirt.komdigi.go.id') return new Response(null, { status: 404 });
-    visited.push(pathname);
-    if (pathname === '/content/peringatan-ancaman') return new Response(`<main><h1>Peringatan Ancaman</h1>
-      <div><a href="/content/recovered/detail">Baca Selengkapnya</a></div>
-      <div><a href="/content/blocked/detail">Selengkapnya</a></div>
-    </main>`);
-    if (pathname === '/content/recovered/detail') return new Response(
-      '<meta property="article:published_time" content="2026-11-24T14:18:00+07:00"><h1>Recovered advisory</h1>',
-    );
-    return new Response('<h1>Access Denied</h1>');
-  };
-
-  const { komdigi } = await collectContent(mockFetch, now);
-  assert.deepEqual(visited, ['/content/peringatan-ancaman', '/content/recovered/detail', '/content/blocked/detail']);
-  assert.deepEqual(komdigi.items.map(({ title, publishedOn }) => [title, publishedOn]), [
-    ['Recovered advisory', '2026-11-24'],
-  ]);
-  assert.deepEqual(log.mock.calls[0].arguments, ['CSIRT Komdigi sync', {
-    listing: { status: 200, links: 2, accepted: 0 },
-    details: { statuses: [200, 200], links: 2, accepted: 1 },
-    accepted: 1,
-  }]);
-});
-
-test('recovers CSIRT advisories from official article details when the listing has no articles', async (t) => {
-  const log = t.mock.method(console, 'info', () => {});
-  const details = Array.from({ length: 9 }, (_, index) => `/content/item-${index}/detail`);
-  const visited = [];
-  const mockFetch = async (value) => {
-    const { hostname, pathname } = new URL(value);
-    if (hostname !== 'csirt.komdigi.go.id') return new Response(null, { status: 404 });
-    if (pathname === '/content/peringatan-ancaman') return new Response('<main>Loading...</main>');
-    if (pathname === '/') return new Response(
-      `<a href="https://example.org/content/outside/detail">External</a>
-       <a href="${details[0]}/?ref=duplicate">Image</a>
-       ${details.map((path) => `<a href="${path}">Baca Selengkapnya</a>`).join('')}`,
-    );
-    visited.push(pathname);
-    if (pathname === details[0]) return new Response(
-      '<h1>Confirmed advisory</h1><div><span>Peringatan Ancaman</span> • <span>Pengarang: RTW</span> • <time>20 Nov 2026 14:18</time></div>',
-    );
-    if (pathname === details[1]) return new Response(
-      '<h1>Unrelated article</h1><p>Berita • Pengarang: RTW • 20 Nov 2026 14:18</p>',
-    );
-    return new Response(null, { status: 503 });
-  };
-
-  const { komdigi } = await collectContent(mockFetch, now);
-  assert.deepEqual(visited, details.slice(0, 8));
-  assert.deepEqual(komdigi.items, [{
-    title: 'Confirmed advisory', publishedOn: '2026-11-20',
-    url: `https://csirt.komdigi.go.id${details[0]}`, category: 'Advisory', region: 'Indonesia',
-  }]);
-  assert.deepEqual(log.mock.calls[0].arguments, ['CSIRT Komdigi sync', {
-    listing: { status: 200, links: 0, accepted: 0 },
-    home: { status: 200, links: 9, accepted: 0 },
-    details: { statuses: [200, 200, 503, 503, 503, 503, 503, 503], links: 8, accepted: 1 },
-    accepted: 1,
-  }]);
+test('excludes retired CSIRT news and its delay from existing snapshots', () => {
+  const snapshot = { sources: {
+    komdigi: { name: 'CSIRT Komdigi', type: 'news', delayed: true, items: [
+      { title: 'Stored CSIRT advisory', url: 'https://csirt.komdigi.go.id/content/example/detail' },
+    ] },
+    jdih: { name: 'JDIH Komdigi', type: 'news', delayed: false, items: [
+      { title: 'Stored policy', url: 'https://jdih.komdigi.go.id/produk_hukum/view/id/1' },
+    ] },
+  } };
+  assert.deepEqual(contentItems(snapshot, 'news', now).map(({ title }) => title), ['Stored policy']);
+  assert.equal(contentSources(snapshot, 'news').some(({ delayed }) => delayed), false);
 });
 
 test('collects relevant JDIH policy even when the preceding inventory year fails', async () => {

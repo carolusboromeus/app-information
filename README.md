@@ -28,6 +28,6 @@ The release check is hourly. News and events sync daily at 07.00 Asia/Jakarta ti
 
 Edit [lib/catalog.js](lib/catalog.js) to add an npm, Packagist, or PyPI package. Use a unique stable `id` and the package's registry name. Deploy the change to pick up the new baseline on the next check. The tracker reports the newest stable version observed on each configured channel. Several releases published between checks can therefore appear as one version change.
 
-News and events pull public metadata from [CSIRT Komdigi](https://csirt.komdigi.go.id/content/peringatan-ancaman), [JDIH Komdigi](https://jdih.komdigi.go.id/), [NIST](https://csrc.nist.gov/publications), [CISO Indonesia](https://ciso.or.id/), and [FIRST](https://www.first.org/events/). Entries link back to their publishers. When a source errors, the dashboard retains the last successful result and reports the delay.
+News and events pull public metadata from [JDIH Komdigi](https://jdih.komdigi.go.id/), [NIST](https://csrc.nist.gov/publications), [CISO Indonesia](https://ciso.or.id/), and [FIRST](https://www.first.org/events/). Entries link back to their publishers. When a source errors, the dashboard retains the last successful result and reports the delay.
 
 The release outbox is saved before the bot sends. A failed delivery is retried on the next run. If Telegram accepts a message but its acknowledgement or the Blob update fails, the same message can be delivered again.

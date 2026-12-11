@@ -93,16 +93,20 @@ test('merges duplicate channels and sends every pending item within message limi
 
 test('failed content sync keeps the prior result for only the failed source', async () => {
   const store = memoryStore();
-  const previous = [{ title: 'Advisory' }];
-  await runContentSync({ store, collect: async () => ({ komdigi: { type: 'news', name: 'CSIRT', items: previous } }) });
+  const previous = [{ title: 'Policy' }];
+  await runContentSync({ store, collect: async () => ({
+    jdih: { type: 'news', name: 'JDIH', items: previous },
+    komdigi: { type: 'news', name: 'CSIRT', items: [{ title: 'Advisory' }] },
+  }) });
   const result = await runContentSync({ store, collect: async () => ({
-    komdigi: { type: 'news', name: 'CSIRT', items: null },
+    jdih: { type: 'news', name: 'JDIH', items: null },
     nist: { type: 'news', name: 'NIST', items: [{ title: 'Draft' }] },
   }) });
   const { value } = await store.read(contentFile);
   assert.equal(result.failed, 1);
-  assert.deepEqual(value.sources.komdigi.items, previous);
-  assert.equal(value.sources.komdigi.delayed, true);
+  assert.deepEqual(value.sources.jdih.items, previous);
+  assert.equal(value.sources.jdih.delayed, true);
+  assert.equal(value.sources.komdigi, undefined);
   assert.equal(value.sources.nist.delayed, false);
 });
 

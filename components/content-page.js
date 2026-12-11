@@ -1,12 +1,12 @@
 import Collection from './collection.js';
 import { DashboardHeader } from './dashboard.js';
-import { contentItems } from '../lib/content-items.js';
+import { contentItems, contentSources } from '../lib/content-items.js';
 import { contentFile, viewSnapshot } from '../lib/storage.js';
 import { emptyContent } from '../lib/sync.js';
 
 export default async function ContentPage({ type, title, description, collectionTitle, filters, filterLabel }) {
   const { value, unavailable } = await viewSnapshot(contentFile, emptyContent);
-  const delayed = Object.values(value.sources).filter((source) => source.type === type && source.delayed);
+  const delayed = contentSources(value, type).filter((source) => source.delayed);
   const items = contentItems(value, type);
   return (
     <>

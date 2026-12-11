@@ -54,14 +54,20 @@ test('selects stable versions from all configured providers and reports source e
 
 test('tracks eight database channels and selects published stable and LTS versions', async () => {
   const catalog = releases.filter(({ category }) => category === 'Database');
+  const mysqlRepository = 'repo.mysql.com/apt/ubuntu/dists/noble/';
   const fixtures = new Map([
     ['dev.mysql.com/downloads/mysql/', `<h1>MySQL Community Server 26.10.0.1</h1>
       <ul><li>Documentation for the MySQL 26.10 Innovation Generally Available (GA) Release</li>
       <li>Documentation for the MySQL 9.7 LTS Generally Available (GA) Release</li>
       <li>Documentation for the MySQL 8.4 LTS Generally Available (GA) Release</li></ul>`],
-    ['api.github.com/repos/mysql/mysql-server/git/matching-refs/tags/mysql-9.7.', [
-      { ref: 'refs/tags/mysql-9.7.2' }, { ref: 'refs/tags/mysql-9.7.11-rc' }, { ref: 'refs/tags/mysql-9.7.10' },
-    ]],
+    [mysqlRepository, '<a href="mysql-8.4-lts/">8.4</a><a href="mysql-9.7-lts/">9.7</a><a href="mysql-cluster-26.10-lts/">Cluster</a>'],
+    [`${mysqlRepository}mysql-9.7-lts/binary-amd64/Packages`, [
+      'Package: mysql-community-server\nSource: mysql-community\nVersion: 9.7.2-1ubuntu24.04',
+      'Package: mysql-community-server\nVersion: 9.7.4-1ubuntu24.04',
+      'Package: mysql-community-server\nVersion: 9.7.4.1-1ubuntu24.04',
+      'Package: mysql-community-server\nVersion: 9.7.11~rc1-1ubuntu24.04',
+      'Package: mysql-community-client\nVersion: 9.7.12-1ubuntu24.04',
+    ].join('\n\n')],
     ['www.postgresql.org/versions.json', [
       { major: '19', latestMinor: '1', relDate: '2026-11-19', current: true, supported: true },
       { major: '18', latestMinor: '7', current: false, supported: true },
@@ -106,7 +112,7 @@ test('tracks eight database channels and selects published stable and LTS versio
   const results = await collectReleases(mockFetch, catalog);
   assert.equal(catalog.length, 8);
   assert.deepEqual(Object.fromEntries(results.map(({ id, release }) => [id, release?.version])), {
-    mysql: '26.10.0.1', 'mysql-lts': '9.7.10', postgresql: '19.1',
+    mysql: '26.10.0.1', 'mysql-lts': '9.7.4.1', postgresql: '19.1',
     mariadb: '13.1.2', 'mariadb-lts': '12.3.4', sqlite: '3.55.0', mongodb: '9.0.9', redis: '8.12.2',
   });
   assert.equal(results.find(({ id }) => id === 'sqlite').release.releasedAt, '2026-12-07T00:00:00.000Z');
@@ -131,11 +137,22 @@ test('tracks eight database channels and selects published stable and LTS versio
   assert.equal(partial[0].release.version, '13.1.2');
   assert.deepEqual(partial[1], { id: 'mariadb-lts', release: null });
 
+  const mysqlCatalog = catalog.filter(({ source }) => source === 'mysql');
+  fixtures.delete('dev.mysql.com/downloads/mysql/');
+  fixtures.set(`${mysqlRepository}mysql-innovation/binary-amd64/Packages`,
+    'Package: mysql-community-server\r\nVersion: 26.10.0.1-1ubuntu24.04\r\n');
+  const fallback = await collectReleases(mockFetch, mysqlCatalog);
+  assert.deepEqual(fallback.map(({ release }) => release.version), ['26.10.0.1', '9.7.4.1']);
+  assert.equal(new URL(fallback[0].release.url).hostname, 'repo.mysql.com');
+
+  fixtures.set('dev.mysql.com/downloads/mysql/', '<h1>Access Denied</h1>');
+  const blocked = await collectReleases(mockFetch, mysqlCatalog);
+  assert.deepEqual(blocked, fallback);
+
   fixtures.set('dev.mysql.com/downloads/mysql/', '<h1>MySQL Community Server 26.10.1.0</h1>MySQL 26.10 LTS Generally Available');
-  fixtures.set('api.github.com/repos/mysql/mysql-server/git/matching-refs/tags/mysql-26.10.', [
-    { ref: 'refs/tags/mysql-26.10.1' },
-  ]);
-  const mysqlChannels = await collectReleases(mockFetch, catalog.filter(({ source }) => source === 'mysql'));
+  fixtures.delete(mysqlRepository);
+  fixtures.set('dev.mysql.com/downloads/mysql/26.10.html', '<h1>MySQL Community Server 26.10.1.0 LTS</h1>');
+  const mysqlChannels = await collectReleases(mockFetch, mysqlCatalog);
   assert.deepEqual(mysqlChannels.map(({ release }) => release.version), ['26.10.1.0', '26.10.1.0']);
   const overlap = updateReleases(baseline, mysqlChannels, catalog, '2026-12-11T02:00:00Z');
   assert.equal(overlap.pending.length, 2);

@@ -1,0 +1,135 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { runContentSync, runReleaseSync, telegramMessages } from '../lib/sync.js';
+import { contentFile, releaseFile, SnapshotConflict } from '../lib/storage.js';
+
+function memoryStore() {
+  const entries = new Map();
+  let sequence = 1;
+  return {
+    async read(path, initial) {
+      return structuredClone(entries.get(path) ?? { value: initial, etag: null });
+    },
+    async write(path, value, etag) {
+      if ((entries.get(path)?.etag ?? null) !== etag) throw new SnapshotConflict();
+      const next = String(sequence++);
+      entries.set(path, { value: structuredClone(value), etag: next });
+      return next;
+    },
+  };
+}
+
+const catalog = [{ id: 'php', name: 'PHP', source: 'php' }];
+const url = 'https://www.php.net/releases/';
+
+test('establishes a baseline, queues before sending, retries, and suppresses repeated versions', async () => {
+  const store = memoryStore();
+  let version = '8.5.1';
+  let shouldFail = false;
+  const delivered = [];
+  const run = () => runReleaseSync({
+    store, catalog,
+    collect: async () => [{ id: 'php', release: version ? { version, url } : null }],
+    send: async (message) => {
+      assert.equal((await store.read(releaseFile)).value.pending.length, 1);
+      if (shouldFail) throw new Error('Network failure');
+      delivered.push(message);
+    },
+  });
+  assert.equal((await run()).sent, 0);
+  version = '8.5.2';
+  shouldFail = true;
+  assert.equal((await run()).deliveryFailed, true);
+  assert.equal((await store.read(releaseFile)).value.pending.length, 1);
+  version = null;
+  shouldFail = false;
+  assert.equal((await run()).sent, 1);
+  assert.match(delivered[0], /PHP.*8\.5\.1 → 8\.5\.2/);
+  const { value } = await store.read(releaseFile);
+  assert.equal(value.entries.php.release.version, '8.5.2');
+  assert.equal(value.entries.php.delayed, true);
+  assert.equal(value.pending.length, 0);
+  version = '8.5.1';
+  await run();
+  version = '8.5.2';
+  await run();
+  assert.equal(delivered.length, 1);
+});
+
+test('concurrent release checks acquire at most one lease', async () => {
+  const store = memoryStore();
+  let release;
+  const wait = new Promise((resolve) => { release = resolve; });
+  let entered;
+  const active = new Promise((resolve) => { entered = resolve; });
+  const job = {
+    store, catalog,
+    collect: async () => {
+      entered();
+      await wait;
+      return [{ id: 'php', release: { version: '8.5.1', url } }];
+    },
+    send: async () => assert.fail('Initial releases should not send'),
+  };
+  const original = runReleaseSync(job);
+  await active;
+  assert.deepEqual(await runReleaseSync(job), { busy: true });
+  release();
+  await original;
+  assert.equal((await store.read(releaseFile)).value.lock, null);
+});
+
+test('merges duplicate channels and sends every pending item within message limits', () => {
+  const pending = [
+    { id: 'node', channel: 'Stable', name: 'Node.js', previousVersion: '25.0.0', version: '26.0.0', url },
+    { id: 'node-lts', channel: 'LTS', name: 'Node.js', previousVersion: '24.0.0', version: '26.0.0', url },
+    { id: 'php', channel: 'Stable', name: 'PHP', previousVersion: '8.5.0', version: '8.5.1', url },
+  ];
+  const messages = telegramMessages(pending, 140);
+  assert.deepEqual(messages.map((message) => message.ids), [['node', 'node-lts'], ['php']]);
+  assert.match(messages[0].text, /Stable dari 25\.0\.0, LTS dari 24\.0\.0/);
+  assert.ok(messages.every((message) => message.text.length <= 140));
+});
+
+test('failed content sync keeps the prior result for only the failed source', async () => {
+  const store = memoryStore();
+  const previous = [{ title: 'Advisory' }];
+  await runContentSync({ store, collect: async () => ({ komdigi: { type: 'news', name: 'CSIRT', items: previous } }) });
+  const result = await runContentSync({ store, collect: async () => ({
+    komdigi: { type: 'news', name: 'CSIRT', items: null },
+    nist: { type: 'news', name: 'NIST', items: [{ title: 'Draft' }] },
+  }) });
+  const { value } = await store.read(contentFile);
+  assert.equal(result.failed, 1);
+  assert.deepEqual(value.sources.komdigi.items, previous);
+  assert.equal(value.sources.komdigi.delayed, true);
+  assert.equal(value.sources.nist.delayed, false);
+});
+
+test('scheduled endpoints require the deployment secret and skip preview writes', async (t) => {
+  const { runScheduled } = await import('../lib/schedule.js');
+  const secret = process.env.CRON_SECRET;
+  const environment = process.env.VERCEL_ENV;
+  t.after(() => {
+    if (secret === undefined) delete process.env.CRON_SECRET;
+    else process.env.CRON_SECRET = secret;
+    if (environment === undefined) delete process.env.VERCEL_ENV;
+    else process.env.VERCEL_ENV = environment;
+  });
+  process.env.CRON_SECRET = 'fixture-secret';
+  process.env.VERCEL_ENV = 'preview';
+  let calls = 0;
+  const job = async () => {
+    calls++;
+    return { checked: 2, failed: 0 };
+  };
+  const request = new Request('https://example.test/api/check-releases', {
+    method: 'POST', headers: { authorization: 'Bearer fixture-secret' },
+  });
+  assert.equal((await runScheduled(new Request(request.url), job)).status, 401);
+  assert.deepEqual(await (await runScheduled(request, job)).json(), { skipped: true });
+  assert.equal(calls, 0);
+  process.env.VERCEL_ENV = 'production';
+  assert.equal((await runScheduled(request, job)).status, 200);
+  assert.equal(calls, 1);
+});

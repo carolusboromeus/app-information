@@ -68,7 +68,59 @@ test('parses source metadata, drops old events, and distinguishes drafts from po
   assert.equal(events[1].location, 'Bangkok, TH');
 });
 
-test('recovers CSIRT advisories from official article details when the listing has no articles', async () => {
+test('uses CSIRT listing titles with machine-readable, numeric, or missing dates', async () => {
+  const visited = [];
+  const mockFetch = async (value) => {
+    const url = new URL(value);
+    if (url.hostname !== 'csirt.komdigi.go.id') return new Response(null, { status: 404 });
+    visited.push(url.pathname);
+    return new Response(`<section>
+      <article><a href="/content/dated/detail">Dated advisory</a><time datetime="2026-11-20">Friday</time></article>
+      <article><a href="/content/numeric/detail">Numeric advisory</a><p>Diunggah 22/11/2026</p></article>
+      <article><a href="/content/undated/detail">Undated advisory</a></article>
+      <article><a href="/content/future/detail">Future advisory</a><time datetime="2026-12-20">Soon</time></article>
+    </section>`);
+  };
+  const { komdigi } = await collectContent(mockFetch, now);
+  assert.deepEqual(visited, ['/content/peringatan-ancaman']);
+  assert.deepEqual(komdigi.items.map(({ title, publishedOn }) => [title, publishedOn]), [
+    ['Dated advisory', '2026-11-20'],
+    ['Numeric advisory', '2026-11-22'],
+    ['Undated advisory', null],
+  ]);
+});
+
+test('completes missing CSIRT titles with listing detail links and reports stage totals', async (t) => {
+  const log = t.mock.method(console, 'info', () => {});
+  const visited = [];
+  const mockFetch = async (value) => {
+    const { hostname, pathname } = new URL(value);
+    if (hostname !== 'csirt.komdigi.go.id') return new Response(null, { status: 404 });
+    visited.push(pathname);
+    if (pathname === '/content/peringatan-ancaman') return new Response(`<main><h1>Peringatan Ancaman</h1>
+      <div><a href="/content/recovered/detail">Baca Selengkapnya</a></div>
+      <div><a href="/content/blocked/detail">Selengkapnya</a></div>
+    </main>`);
+    if (pathname === '/content/recovered/detail') return new Response(
+      '<meta property="article:published_time" content="2026-11-24T14:18:00+07:00"><h1>Recovered advisory</h1>',
+    );
+    return new Response('<h1>Access Denied</h1>');
+  };
+
+  const { komdigi } = await collectContent(mockFetch, now);
+  assert.deepEqual(visited, ['/content/peringatan-ancaman', '/content/recovered/detail', '/content/blocked/detail']);
+  assert.deepEqual(komdigi.items.map(({ title, publishedOn }) => [title, publishedOn]), [
+    ['Recovered advisory', '2026-11-24'],
+  ]);
+  assert.deepEqual(log.mock.calls[0].arguments, ['CSIRT Komdigi sync', {
+    listing: { status: 200, links: 2, accepted: 0 },
+    details: { statuses: [200, 200], links: 2, accepted: 1 },
+    accepted: 1,
+  }]);
+});
+
+test('recovers CSIRT advisories from official article details when the listing has no articles', async (t) => {
+  const log = t.mock.method(console, 'info', () => {});
   const details = Array.from({ length: 9 }, (_, index) => `/content/item-${index}/detail`);
   const visited = [];
   const mockFetch = async (value) => {
@@ -95,6 +147,12 @@ test('recovers CSIRT advisories from official article details when the listing h
   assert.deepEqual(komdigi.items, [{
     title: 'Confirmed advisory', publishedOn: '2026-11-20',
     url: `https://csirt.komdigi.go.id${details[0]}`, category: 'Advisory', region: 'Indonesia',
+  }]);
+  assert.deepEqual(log.mock.calls[0].arguments, ['CSIRT Komdigi sync', {
+    listing: { status: 200, links: 0, accepted: 0 },
+    home: { status: 200, links: 9, accepted: 0 },
+    details: { statuses: [200, 200, 503, 503, 503, 503, 503, 503], links: 8, accepted: 1 },
+    accepted: 1,
   }]);
 });
 

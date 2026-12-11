@@ -1,6 +1,7 @@
 import Collection from '../../components/collection.js';
 import { DashboardHeader, Metrics } from '../../components/dashboard.js';
 import { releases } from '../../lib/catalog.js';
+import { mysqlDownloadsUrl } from '../../lib/mysql-releases.js';
 import { releaseFile, viewSnapshot } from '../../lib/storage.js';
 import { emptyReleases } from '../../lib/sync.js';
 
@@ -9,11 +10,12 @@ export const dynamic = 'force-dynamic';
 
 export default async function ReleasesPage() {
   const { value, unavailable } = await viewSnapshot(releaseFile, emptyReleases);
-  const items = releases.map(({ id, name, category, channel = 'Stable' }) => {
-    const entry = value.entries[id];
+  const items = releases.map(({ id, name, category, source, channel = 'Stable' }) => {
+    const { release, delayed } = value.entries[id] ?? {};
     return {
-      id, name, category, channel, ...entry?.release,
-      status: unavailable || entry?.delayed ? 'Update delayed' : entry?.release ? 'Current' : 'Awaiting check',
+      id, name, category, channel, ...release,
+      url: source === 'mysql' && release?.url ? mysqlDownloadsUrl : release?.url,
+      status: unavailable || delayed ? 'Update delayed' : release ? 'Current' : 'Awaiting check',
     };
   });
   const delayed = items.filter((item) => item.status === 'Update delayed').length;

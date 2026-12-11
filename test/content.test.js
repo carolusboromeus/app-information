@@ -3,6 +3,21 @@ import { test } from 'node:test';
 import { collectContent, parseFirstDates, parseIndonesianDate } from '../lib/content.js';
 import { contentItems, today } from '../lib/content-items.js';
 
+const now = new Date('2026-12-11T00:00:00Z');
+
+function inventory(rows) {
+  return `<table><thead>
+    <tr><th rowspan="2">No</th><th rowspan="2">Jenis Peraturan</th><th rowspan="2">No Peraturan</th>
+      <th colspan="2">Tanggal</th><th rowspan="2">Tentang</th><th rowspan="2">Sumber</th></tr>
+    <tr><th>Ditetapkan</th><th>Diundangkan</th></tr>
+    </thead><tbody>${rows}</tbody></table>`;
+}
+
+function regulation(id, title, enacted, published) {
+  return `<tr><td>1</td><td>Peraturan Menteri</td><td>2026</td><td>${enacted}</td><td>${published}</td>
+    <td>${title}<a href="/produk_hukum/view/id/${id}">Detail Produk</a><button>Abstrak</button></td><td></td></tr>`;
+}
+
 test('reads cross-month event ranges and keeps date-only values in Jakarta', () => {
   assert.deepEqual(parseFirstDates('March 30–April 2, 2027'), {
     startDate: '2027-03-30', endDate: '2027-04-02',
@@ -19,11 +34,14 @@ test('parses source metadata, drops old events, and distinguishes drafts from po
   const mockFetch = async (value) => {
     const url = new URL(value);
     if (url.hostname === 'csirt.komdigi.go.id') return new Response(
-      '<article><p>RTW • 20 Nov 2026 14:18</p><a href="/content/advisory/detail">Security advisory</a><a href="/content/advisory/detail">Selengkapnya</a></article>',
+      `<article><h3>Security advisory</h3>
+        <div><p>RTW • 20 Nov 2026 14:18</p><a href="/content/advisory/detail">Selengkapnya</a></div>
+        <a href="/content/advisory/detail?ref=list">Baca Selengkapnya</a>
+      </article>`,
     );
-    if (url.hostname === 'jdih.komdigi.go.id') return new Response(
-      '<table><tr><td>1</td><td>Regulation</td><td>14/2026</td><td>20-10-2026</td><td>21-10-2026</td><td>Pelindungan Data Pribadi<a href="/produk_hukum/view/id/123">Detail Produk</a></td><td></td></tr></table>',
-    );
+    if (url.hostname === 'jdih.komdigi.go.id') return new Response(inventory(
+      regulation(123, 'Pelindungan Data Pribadi', '20-10-2026', '21-10-2026'),
+    ));
     if (url.hostname === 'csrc.nist.gov') return new Response('\ufeff' + JSON.stringify({
       entries: [{ title: 'New security standard', link: 'https://csrc.nist.gov/pubs/example', published: '2026-12-01T00:00:00' }],
     }));
@@ -35,9 +53,10 @@ test('parses source metadata, drops old events, and distinguishes drafts from po
     );
     return new Response(null, { status: 404 });
   };
-  const now = new Date('2026-12-11T00:00:00Z');
   const updates = await collectContent(mockFetch, now);
   assert.ok(Object.values(updates).every((source) => source.items !== null));
+  assert.equal(updates.komdigi.items.length, 1);
+  assert.equal(updates.komdigi.items[0].title, 'Security advisory');
   const news = contentItems({ sources: updates }, 'news', now);
   assert.deepEqual(news.map(({ category }) => category), ['Standard', 'Advisory', 'Policy']);
   assert.equal(news[0].draft, true);
@@ -47,4 +66,71 @@ test('parses source metadata, drops old events, and distinguishes drafts from po
   assert.deepEqual(events.map(({ title }) => title), ['Digital Security Forum', 'Future Conference']);
   assert.equal(events[0].online, true);
   assert.equal(events[1].location, 'Bangkok, TH');
+});
+
+test('recovers CSIRT advisories from official article details when the listing has no articles', async () => {
+  const details = Array.from({ length: 9 }, (_, index) => `/content/item-${index}/detail`);
+  const visited = [];
+  const mockFetch = async (value) => {
+    const { hostname, pathname } = new URL(value);
+    if (hostname !== 'csirt.komdigi.go.id') return new Response(null, { status: 404 });
+    if (pathname === '/content/peringatan-ancaman') return new Response('<main>Loading...</main>');
+    if (pathname === '/') return new Response(
+      `<a href="https://example.org/content/outside/detail">External</a>
+       <a href="${details[0]}/?ref=duplicate">Image</a>
+       ${details.map((path) => `<a href="${path}">Baca Selengkapnya</a>`).join('')}`,
+    );
+    visited.push(pathname);
+    if (pathname === details[0]) return new Response(
+      '<h1>Confirmed advisory</h1><div><span>Peringatan Ancaman</span> • <span>Pengarang: RTW</span> • <time>20 Nov 2026 14:18</time></div>',
+    );
+    if (pathname === details[1]) return new Response(
+      '<h1>Unrelated article</h1><p>Berita • Pengarang: RTW • 20 Nov 2026 14:18</p>',
+    );
+    return new Response(null, { status: 503 });
+  };
+
+  const { komdigi } = await collectContent(mockFetch, now);
+  assert.deepEqual(visited, details.slice(0, 8));
+  assert.deepEqual(komdigi.items, [{
+    title: 'Confirmed advisory', publishedOn: '2026-11-20',
+    url: `https://csirt.komdigi.go.id${details[0]}`, category: 'Advisory', region: 'Indonesia',
+  }]);
+});
+
+test('collects relevant JDIH policy even when the preceding inventory year fails', async () => {
+  const pages = new Map([
+    ['/produk_hukum/inventarisasi/2026', inventory([
+      regulation(1007, 'Tata Kelola Penyelenggaraan Sistem Elektronik dalam Pelindungan Anak', '06-03-2026', '06-03-2026'),
+      regulation(1010, 'Layanan Jejaring dan Media Sosial', '17-03-2026', '-'),
+      regulation(1011, 'Organisasi dan Tata Kerja Unit Telekomunikasi', '15-10-2026', '20-10-2026'),
+      regulation(1012, 'Kebijakan Keamanan Siber', '01-12-2026', '19-12-2026'),
+      regulation(1013, 'Tata Kerja Museum Penerangan', '12-01-2026', '19-01-2026'),
+    ].join(''))],
+  ]);
+  const mockFetch = async (value) => {
+    const { hostname, pathname } = new URL(value);
+    const body = hostname === 'jdih.komdigi.go.id' && pages.get(pathname);
+    return body ? new Response(body) : new Response(null, { status: 503 });
+  };
+
+  const { jdih } = await collectContent(mockFetch, now);
+  assert.equal(jdih.partial, true);
+  assert.deepEqual(jdih.items.map(({ url, publishedOn }) => [url, publishedOn]), [
+    ['https://jdih.komdigi.go.id/produk_hukum/view/id/1007', '2026-03-06'],
+    ['https://jdih.komdigi.go.id/produk_hukum/view/id/1010', '2026-03-17'],
+  ]);
+  assert.equal(jdih.items[1].title, 'Layanan Jejaring dan Media Sosial');
+
+  pages.set('/produk_hukum/inventarisasi/2026', inventory(
+    regulation(1013, 'Tata Kerja Museum Penerangan', '12-01-2026', '19-01-2026'),
+  ));
+  pages.set('/produk_hukum/inventarisasi/2025', inventory('<tr><td colspan="7">Tidak ada data</td></tr>'));
+  const empty = (await collectContent(mockFetch, now)).jdih;
+  assert.deepEqual(empty.items, []);
+  assert.equal(empty.partial, undefined);
+
+  pages.set('/produk_hukum/inventarisasi/2026', '<main>Loading...</main>');
+  pages.set('/produk_hukum/inventarisasi/2025', inventory(''));
+  assert.equal((await collectContent(mockFetch, now)).jdih.items, null);
 });

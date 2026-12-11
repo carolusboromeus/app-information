@@ -106,6 +106,35 @@ test('failed content sync keeps the prior result for only the failed source', as
   assert.equal(value.sources.nist.delayed, false);
 });
 
+test('partial content sync merges new policies and preserves the last complete check time', async () => {
+  const store = memoryStore();
+  const historical = { url: 'https://jdih.komdigi.go.id/produk_hukum/view/id/1', title: 'Historical policy' };
+  const previous = { url: 'https://jdih.komdigi.go.id/produk_hukum/view/id/2', title: 'Previous title' };
+  const updated = { ...previous, title: 'Updated title' };
+  const added = { url: 'https://jdih.komdigi.go.id/produk_hukum/view/id/3', title: 'New policy' };
+  const run = (items, partial, timestamp) => runContentSync({
+    store, now: () => new Date(timestamp),
+    collect: async () => ({ jdih: { type: 'news', name: 'JDIH Komdigi', items, partial } }),
+  });
+
+  const baseline = '2026-12-10T00:00:00.000Z';
+  const attempted = '2026-12-11T00:00:00.000Z';
+  await run([historical, previous], false, baseline);
+  assert.deepEqual(await run([updated, added], true, attempted), { checked: 1, failed: 1 });
+  const partial = (await store.read(contentFile)).value;
+  assert.equal(partial.checkedAt, attempted);
+  assert.equal(partial.sources.jdih.successfulAt, baseline);
+  assert.equal(partial.sources.jdih.delayed, true);
+  assert.deepEqual(partial.sources.jdih.items, [historical, updated, added]);
+
+  const completed = '2026-12-12T00:00:00.000Z';
+  assert.deepEqual(await run([updated, added], false, completed), { checked: 1, failed: 0 });
+  const full = (await store.read(contentFile)).value.sources.jdih;
+  assert.equal(full.successfulAt, completed);
+  assert.equal(full.delayed, false);
+  assert.deepEqual(full.items, [updated, added]);
+});
+
 test('scheduled endpoints require the deployment secret and skip preview writes', async (t) => {
   const { runScheduled } = await import('../lib/schedule.js');
   const secret = process.env.CRON_SECRET;

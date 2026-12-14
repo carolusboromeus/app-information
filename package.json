@@ -13,6 +13,7 @@
     "test": "node --test"
   },
   "dependencies": {
+    "@vercel/analytics": "^2.0.1",
     "@vercel/blob": "^2.5.0",
     "next": "16.5.1",
     "react": "19.3.1",

@@ -1,3 +1,4 @@
+import { Analytics } from '@vercel/analytics/next';
 import Navigation from '../components/navigation.js';
 import './globals.css';
 
@@ -21,6 +22,7 @@ export default function RootLayout({ children }) {
             <span>Check times in Jakarta time (WIB)</span>
           </div>
         </footer>
+        <Analytics />
       </body>
     </html>
   );

@@ -11,12 +11,12 @@ export const dynamic = 'force-dynamic';
 
 export default async function ReleasesPage() {
   const { value, unavailable } = await viewSnapshot(releaseFile, emptyReleases);
-  const items = releases.map(({ id, name, category, source, officialUrl, channel = 'Stable' }) => {
+  const items = releases.map(({ id, name, category, source, channel = 'Stable' }) => {
     const { release, delayed } = value.entries[id] ?? {};
     const { version, releasedAt, url } = release ?? {};
     const sourceUrl = source === 'mysql' && url ? mysqlDownloadsUrl : url;
     return {
-      id, name, category, channel, version, releasedAt, officialUrl, detailsHref: releaseDetailsPath(id),
+      id, name, category, channel, version, releasedAt, detailsHref: releaseDetailsPath(id),
       url: URL.canParse(sourceUrl) ? new URL(sourceUrl).href : undefined,
       status: unavailable || delayed ? 'Update delayed' : release ? 'Current' : 'Awaiting check',
     };

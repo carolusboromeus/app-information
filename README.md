@@ -26,7 +26,7 @@ The release check is hourly. News and events sync daily at 07.00 Asia/Jakarta ti
 
 ## Sources and delivery
 
-Edit [lib/catalog.js](lib/catalog.js) to add an npm, Packagist, or PyPI package. Use a unique stable `id` and the package's registry name. Set `officialUrl` to the product's HTTPS homepage. Deploy the change to pick up the new baseline on the next check. The tracker reports the newest stable version observed on each configured channel. Several releases published between checks can therefore appear as one version change.
+Edit [lib/catalog.js](lib/catalog.js) to add an npm, Packagist, or PyPI package. Use a unique stable `id` and the package's registry name. Deploy the change to pick up the new baseline on the next check. The tracker reports the newest stable version observed on each configured channel. Several releases published between checks can therefore appear as one version change.
 
 Open **Details** on a release to see its publisher notes and security advisories tied to that version. The hourly release check also refreshes these details using [OSV](https://osv.dev/) and supported vendor sources. It prioritizes new releases and retries unavailable sources. The first check after deployment fills in details without sending an alert for an existing baseline. Telegram links to the release details and includes confirmed CVE counts when available.
 

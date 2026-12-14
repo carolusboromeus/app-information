@@ -12,12 +12,11 @@ function ReleaseStatus({ status }) {
   );
 }
 
-function ReleaseLinks({ item }) {
+function ReleaseSourceLink({ item }) {
   const label = ` for ${item.name} ${item.channel}`;
   return (
-    <div className="flex flex-wrap gap-x-3 gap-y-1">
-      {item.officialUrl && <a className="source-link" href={item.officialUrl}>Official website<span className="sr-only">{label}</span></a>}
-      {item.url && item.url !== item.officialUrl && <a className="source-link" href={item.url}>Source<span className="sr-only">{label}</span></a>}
+    <div>
+      {item.url && <a className="source-link" href={item.url}>Source<span className="sr-only">{label}</span></a>}
     </div>
   );
 }
@@ -57,7 +56,7 @@ function ReleaseTable({ items, sort, onSort }) {
               <td><span className="version">{item.version ?? '—'}</span></td>
               <td>{item.releasedAt ? <time dateTime={item.releasedAt}>{formatDate(item.releasedAt)}</time> : '—'}</td>
               <td><ReleaseStatus status={item.status} /></td>
-              <td><ReleaseLinks item={item} /></td>
+              <td><ReleaseSourceLink item={item} /></td>
               <td className="release-actions"><ReleaseDetailsLink item={item} /></td>
             </tr>
           ))}
@@ -82,7 +81,7 @@ function ReleaseCards({ items }) {
             <div><dt>Released</dt><dd>{item.releasedAt ? <time dateTime={item.releasedAt}>{formatDate(item.releasedAt)}</time> : '—'}</dd></div>
           </dl>
           <div className="flex items-center justify-between gap-3">
-            <ReleaseLinks item={item} />
+            <ReleaseSourceLink item={item} />
             <ReleaseDetailsLink item={item} />
           </div>
         </li>

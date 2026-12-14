@@ -100,6 +100,8 @@ test('adds details to a legacy snapshot and queues version-specific Telegram lin
   const now = () => new Date('2026-12-14T03:00:00.000Z');
   let version = '8.5.4';
   let sourceFailed = false;
+  let cveSourceFailed = false;
+  const cached = { record: { status: 'published', summary: 'Stored vulnerability overview.' } };
   const legacy = { entries: { php: { baseline: version, release: { version, url }, successfulAt: storedAt } }, pending: [], lock: null };
   await store.write(releaseFile, legacy, null);
   const run = () => runReleaseSync({
@@ -112,6 +114,13 @@ test('adds details to a legacy snapshot and queues version-specific Telegram lin
       return { php: { version, fixed: { checkedAt: now().toISOString(), advisories: [{ id: 'CVE-2026-1000' }] },
         affected: { checkedAt: now().toISOString(), advisories: [{ id: 'CVE-2026-2000' }] } } };
     },
+    enrichCves: async ({ entries, previous, signal }) => {
+      assert.equal(signal.aborted, false);
+      if (cveSourceFailed) throw new Error('CVE source unavailable');
+      assert.equal(previous, undefined);
+      assert.equal(entries.php.details.version, version);
+      return { 'CVE-2026-1000': cached };
+    },
     send: async (message) => {
       const { value } = await store.read(releaseFile);
       assert.equal(value.pending[0].version, version);
@@ -122,10 +131,15 @@ test('adds details to a legacy snapshot and queues version-specific Telegram lin
   assert.equal(backfill.detailsChecked, 1);
   assert.equal(backfill.sent, 0);
   assert.equal((await store.read(releaseFile)).value.entries.php.details.version, version);
+  assert.deepEqual((await store.read(releaseFile)).value.cveRecords, { 'CVE-2026-1000': cached });
+  cveSourceFailed = true;
   version = '8.5.5';
   await run();
   assert.match(sent[0], /1 CVE diperbaiki · 1 CVE masih memengaruhi \(CVE-2026-1000, CVE-2026-2000\)/);
   assert.match(sent[0], /https:\/\/app-information\.vercel\.app\/releases\/php\?version=8\.5\.5/);
+
+  assert.doesNotMatch(sent[0], /Stored vulnerability overview/);
+  assert.deepEqual((await store.read(releaseFile)).value.cveRecords, { 'CVE-2026-1000': cached });
 
   version = '8.5.6';
   sourceFailed = true;

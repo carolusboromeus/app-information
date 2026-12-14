@@ -2,6 +2,7 @@ import { notFound } from 'next/navigation';
 import { DashboardHeader, formatDate } from '../../../components/dashboard.js';
 import { releases } from '../../../lib/catalog.js';
 import { mysqlDownloadsUrl } from '../../../lib/mysql-releases.js';
+import { cveRecordUrl, isCve } from '../../../lib/release-advisories.js';
 import { releaseDetailsPath, releaseNotesLink, securityIndexes } from '../../../lib/release-detail-links.js';
 import { releaseFile, viewSnapshot } from '../../../lib/storage.js';
 import { emptyReleases } from '../../../lib/sync.js';
@@ -14,7 +15,39 @@ export async function generateMetadata({ params }) {
   return { title: item ? `${item.name} ${item.channel ?? 'Stable'} release` : 'Release details' };
 }
 
-function AdvisoryList({ id, title, group }) {
+function CveDetails({ id, url, title, record }) {
+  const recordUrl = cveRecordUrl(id);
+  const recordLink = <a className="source-link" href={recordUrl}>View CVE record</a>;
+  const published = record?.status === 'published';
+  const summary = published ? record.summary || record.title || title : title;
+
+  return (
+    <>
+      <p className="mt-1 break-words text-sm leading-relaxed text-[var(--muted)]">
+        {record?.status === 'rejected' ? 'CVE record rejected.' : summary || 'Summary unavailable.'}
+      </p>
+      {published ? (
+        <details className="mt-2 text-sm">
+          <summary className="source-link w-fit cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#386b32]"
+            aria-label={`View CVE details for ${id}`}>View CVE details</summary>
+          <div className="mt-2 space-y-2 break-words rounded-lg bg-[var(--canvas)] p-3">
+            {record.title && record.title !== summary && <p className="font-semibold">{record.title}</p>}
+            {record.description && record.description !== summary && <p className="leading-relaxed">{record.description}</p>}
+            <dl className="flex flex-wrap gap-x-5 gap-y-2">
+              {record.cvss && <div><dt className="text-[var(--muted)]">CVSS {record.cvss.version}</dt><dd>{record.cvss.score.toFixed(1)} / 10</dd></div>}
+              {record.weaknesses?.length > 0 && <div><dt className="text-[var(--muted)]">Weakness (CWE)</dt><dd>{record.weaknesses.join(', ')}</dd></div>}
+              {record.publishedAt && <div><dt className="text-[var(--muted)]">Published</dt><dd><time dateTime={record.publishedAt}>{formatDate(record.publishedAt)}</time></dd></div>}
+              {record.updatedAt && <div><dt className="text-[var(--muted)]">Updated</dt><dd><time dateTime={record.updatedAt}>{formatDate(record.updatedAt)}</time></dd></div>}
+            </dl>
+            {recordLink}
+          </div>
+        </details>
+      ) : url !== recordUrl && <p className="mt-2">{recordLink}</p>}
+    </>
+  );
+}
+
+function AdvisoryList({ id, title, group, cveRecords }) {
   const advisories = group?.advisories ?? [];
   const status = group?.status;
   return (
@@ -36,7 +69,9 @@ function AdvisoryList({ id, title, group }) {
                 <a className="source-link break-all" href={url}>{id}</a>
                 {severity && <span className="pill capitalize">{/^\d/.test(severity) ? `CVSS ${severity}` : severity}</span>}
               </div>
-              {title && <p className="mt-1 text-sm text-[var(--muted)]">{title}</p>}
+              {isCve(id)
+                ? <CveDetails id={id} url={url} title={title} record={cveRecords?.[id]?.record} />
+                : title && <p className="mt-1 text-sm text-[var(--muted)]">{title}</p>}
             </li>
           ))}
         </ul>
@@ -95,8 +130,8 @@ export default async function ReleaseDetailsPage({ params, searchParams }) {
               {item.source === 'ubuntu' && <p className="mt-4 text-sm text-[var(--muted)]">Ubuntu publishes security updates for individual packages. Check the notices for the packages and versions installed.</p>}
               {detail?.attemptedAt && <p className="mt-4 text-sm text-[var(--muted)]">Security check attempted <time dateTime={detail.attemptedAt}>{formatDate(detail.attemptedAt)}</time>.</p>}
               <div className="mt-4 grid gap-4 md:grid-cols-2">
-                <AdvisoryList id="fixed" title="Fixed in this release" group={detail?.fixed} />
-                <AdvisoryList id="affected" title="Affects this version" group={detail?.affected} />
+                <AdvisoryList id="fixed" title="Fixed in this release" group={detail?.fixed} cveRecords={value.cveRecords} />
+                <AdvisoryList id="affected" title="Affects this version" group={detail?.affected} cveRecords={value.cveRecords} />
               </div>
             </>
           )}

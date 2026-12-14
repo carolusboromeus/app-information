@@ -30,6 +30,6 @@ Edit [lib/catalog.js](lib/catalog.js) to add an npm, Packagist, or PyPI package.
 
 Open **Details** on a release to see its publisher notes and security advisories tied to that version. The hourly release check also refreshes these details using [OSV](https://osv.dev/) and supported vendor sources. It prioritizes new releases and retries unavailable sources. The first check after deployment fills in details without sending an alert for an existing baseline. Telegram links to the release details and includes confirmed CVE counts when available.
 
-News and events pull public metadata from [JDIH Komdigi](https://jdih.komdigi.go.id/), [NIST](https://csrc.nist.gov/publications), [CISO Indonesia](https://ciso.or.id/), and [FIRST](https://www.first.org/events/). Entries link back to their publishers. When a source errors, the dashboard retains the last successful result and reports the delay.
+News and events pull public metadata from [JDIH Komdigi](https://jdih.komdigi.go.id/), [CISA News](https://www.cisa.gov/news-events/news), [NIST](https://csrc.nist.gov/publications), [CISO Indonesia](https://ciso.or.id/), and [FIRST](https://www.first.org/events/). Entries link back to their publishers. When a source errors, the dashboard retains the last successful result and reports the delay.
 
 The release outbox is saved before the bot sends. A failed delivery is retried on the next run. If Telegram accepts a message but its acknowledgement or the Blob update fails, the same message can be delivered again.

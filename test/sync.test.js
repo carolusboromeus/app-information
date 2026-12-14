@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { collectContent } from '../lib/content.js';
 import { runContentSync, runReleaseSync, telegramMessages } from '../lib/sync.js';
 import { contentFile, releaseFile, SnapshotConflict } from '../lib/storage.js';
 
@@ -156,6 +157,31 @@ test('failed content sync keeps the prior result for only the failed source', as
   assert.equal(value.sources.jdih.delayed, true);
   assert.equal(value.sources.komdigi, undefined);
   assert.equal(value.sources.nist.delayed, false);
+});
+
+test('retains CISA articles and records a delay when both official endpoints return 403', async () => {
+  const store = memoryStore();
+  const previous = [{ title: 'Stored announcement', url: 'https://www.cisa.gov/news-events/news/announcement',
+    publishedOn: '2026-12-09', category: 'News', region: 'International' }];
+  const savedAt = '2026-12-10T00:00:00.000Z';
+  await runContentSync({ store, now: () => new Date(savedAt), collect: async () => ({
+    cisa: { type: 'news', name: 'CISA', items: previous },
+  }) });
+
+  const requests = [];
+  const report = await runContentSync({ store, now: () => new Date('2026-12-11T00:00:00.000Z'), collect: async () => {
+    const { cisa } = await collectContent(async (url) => {
+      if (new URL(url).hostname === 'www.cisa.gov') requests.push(url);
+      return new Response(null, { status: 403 });
+    });
+    return { cisa };
+  } });
+  assert.deepEqual(requests, ['https://www.cisa.gov/news.xml', 'https://www.cisa.gov/news-events/news']);
+  assert.deepEqual(report, { checked: 1, failed: 1 });
+  const { value } = await store.read(contentFile);
+  assert.deepEqual(value.sources.cisa.items, previous);
+  assert.equal(value.sources.cisa.delayed, true);
+  assert.equal(value.sources.cisa.successfulAt, savedAt);
 });
 
 test('partial content sync merges new policies and preserves the last complete check time', async () => {

@@ -5,7 +5,7 @@ export const dynamic = 'force-dynamic';
 
 export default function NewsPage() {
   return (
-    <ContentPage type="news" title="Cybersecurity news" description="Policy updates and draft standards from Indonesia and around the world."
-      collectionTitle="Latest news" filterLabel="Category" filters={['Policy', 'Standard']} />
+    <ContentPage type="news" title="Cybersecurity news" description="Agency news, policy updates, and draft standards from Indonesia and around the world."
+      collectionTitle="Latest news" filterLabel="Category" filters={['News', 'Policy', 'Standard']} />
   );
 }

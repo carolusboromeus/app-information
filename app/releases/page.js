@@ -2,6 +2,7 @@ import Collection from '../../components/collection.js';
 import { DashboardHeader, Metrics } from '../../components/dashboard.js';
 import { releases } from '../../lib/catalog.js';
 import { mysqlDownloadsUrl } from '../../lib/mysql-releases.js';
+import { releaseDetailsPath } from '../../lib/release-detail-links.js';
 import { releaseFile, viewSnapshot } from '../../lib/storage.js';
 import { emptyReleases } from '../../lib/sync.js';
 
@@ -10,11 +11,13 @@ export const dynamic = 'force-dynamic';
 
 export default async function ReleasesPage() {
   const { value, unavailable } = await viewSnapshot(releaseFile, emptyReleases);
-  const items = releases.map(({ id, name, category, source, channel = 'Stable' }) => {
+  const items = releases.map(({ id, name, category, source, officialUrl, channel = 'Stable' }) => {
     const { release, delayed } = value.entries[id] ?? {};
+    const { version, releasedAt, url } = release ?? {};
+    const sourceUrl = source === 'mysql' && url ? mysqlDownloadsUrl : url;
     return {
-      id, name, category, channel, ...release,
-      url: source === 'mysql' && release?.url ? mysqlDownloadsUrl : release?.url,
+      id, name, category, channel, version, releasedAt, officialUrl, detailsHref: releaseDetailsPath(id),
+      url: URL.canParse(sourceUrl) ? new URL(sourceUrl).href : undefined,
       status: unavailable || delayed ? 'Update delayed' : release ? 'Current' : 'Awaiting check',
     };
   });

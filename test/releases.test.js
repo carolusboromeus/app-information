@@ -4,6 +4,19 @@ import { releases } from '../lib/catalog.js';
 import { collectReleases, compareVersions, ubuntuRelease } from '../lib/releases.js';
 import { emptyReleases, telegramMessages, updateReleases } from '../lib/sync.js';
 
+test('catalog entries have a canonical HTTPS website shared across channels', () => {
+  const websites = new Map();
+  for (const { id, name, officialUrl } of releases) {
+    const url = new URL(officialUrl);
+    assert.equal(url.protocol, 'https:', id);
+    assert.equal(url.href, officialUrl, id);
+    assert.equal(url.username + url.password + url.search + url.hash, '', id);
+    if (websites.has(name)) assert.equal(officialUrl, websites.get(name), id);
+    websites.set(name, officialUrl);
+  }
+  assert.equal(websites.get('MySQL Community Server'), 'https://www.mysql.com/products/community/');
+});
+
 test('compares version numbers, point releases, and stable Python post releases', () => {
   assert.equal(compareVersions('v2.10.0', '2.9.9'), 1);
   assert.equal(compareVersions('26.04.1', '26.04'), 1);

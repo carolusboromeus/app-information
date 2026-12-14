@@ -12,19 +12,42 @@ function ReleaseStatus({ status }) {
   );
 }
 
+function ReleaseLinks({ item }) {
+  const label = ` for ${item.name} ${item.channel}`;
+  return (
+    <div className="flex flex-wrap gap-x-3 gap-y-1">
+      {item.officialUrl && <a className="source-link" href={item.officialUrl}>Official website<span className="sr-only">{label}</span></a>}
+      {item.url && item.url !== item.officialUrl && <a className="source-link" href={item.url}>Source<span className="sr-only">{label}</span></a>}
+    </div>
+  );
+}
+
+function ReleaseDetailsLink({ item }) {
+  if (!item.detailsHref) return null;
+  return (
+    <a className="release-details-link" href={item.detailsHref} title="View release details"
+      aria-label={`View release details for ${item.name} ${item.channel}`}>
+      <span className="release-details-icon" aria-hidden="true" />
+    </a>
+  );
+}
+
 function ReleaseTable({ items, sort, onSort }) {
   return (
     <div className="release-table" tabIndex={0} role="region" aria-labelledby="release-table-caption">
       <table>
         <caption className="sr-only" id="release-table-caption">Monitored software releases</caption>
         <thead>
-          <tr>{releaseColumns.map(({ key, label }) => (
-            <th key={key} scope="col" aria-sort={sort.column === key ? sort.direction : undefined}>
-              <button type="button" aria-description="Sortable" onClick={() => onSort(key)}>
-                {label}<span className="release-sort-icon" aria-hidden="true" />
-              </button>
-            </th>
-          ))}</tr>
+          <tr>
+            {releaseColumns.map(({ key, label }) => (
+              <th key={key} scope="col" aria-sort={sort.column === key ? sort.direction : undefined}>
+                <button type="button" aria-description="Sortable" onClick={() => onSort(key)}>
+                  {label}<span className="release-sort-icon" aria-hidden="true" />
+                </button>
+              </th>
+            ))}
+            <th className="release-actions" scope="col">Actions</th>
+          </tr>
         </thead>
         <tbody>
           {items.map((item) => (
@@ -34,7 +57,8 @@ function ReleaseTable({ items, sort, onSort }) {
               <td><span className="version">{item.version ?? '—'}</span></td>
               <td>{item.releasedAt ? <time dateTime={item.releasedAt}>{formatDate(item.releasedAt)}</time> : '—'}</td>
               <td><ReleaseStatus status={item.status} /></td>
-              <td>{item.url && <a className="source-link" href={item.url}>Source<span className="sr-only"> for {item.name} {item.channel}</span></a>}</td>
+              <td><ReleaseLinks item={item} /></td>
+              <td className="release-actions"><ReleaseDetailsLink item={item} /></td>
             </tr>
           ))}
         </tbody>
@@ -57,7 +81,10 @@ function ReleaseCards({ items }) {
             <div><dt>Latest version</dt><dd className="version">{item.version ?? '—'}</dd></div>
             <div><dt>Released</dt><dd>{item.releasedAt ? <time dateTime={item.releasedAt}>{formatDate(item.releasedAt)}</time> : '—'}</dd></div>
           </dl>
-          {item.url && <a className="source-link" href={item.url}>Source<span className="sr-only"> for {item.name} {item.channel}</span></a>}
+          <div className="flex items-center justify-between gap-3">
+            <ReleaseLinks item={item} />
+            <ReleaseDetailsLink item={item} />
+          </div>
         </li>
       ))}
     </ul>

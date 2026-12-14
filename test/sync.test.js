@@ -91,6 +91,54 @@ test('merges duplicate channels and sends every pending item within message limi
   assert.ok(messages.every((message) => message.text.length <= 140));
 });
 
+test('adds details to a legacy snapshot and queues version-specific Telegram links', async () => {
+  const store = memoryStore();
+  const origin = 'https://app-information.vercel.app';
+  const sent = [];
+  const storedAt = '2026-12-14T02:00:00.000Z';
+  const now = () => new Date('2026-12-14T03:00:00.000Z');
+  let version = '8.5.4';
+  let sourceFailed = false;
+  const legacy = { entries: { php: { baseline: version, release: { version, url }, successfulAt: storedAt } }, pending: [], lock: null };
+  await store.write(releaseFile, legacy, null);
+  const run = () => runReleaseSync({
+    store, catalog, origin, now,
+    collect: async () => [{ id: 'php', release: { version, url } }],
+    enrich: async ({ entries, signal }) => {
+      assert.equal(entries.php.release.version, version);
+      assert.equal(signal.aborted, false);
+      if (sourceFailed) throw new Error('Advisories unavailable');
+      return { php: { version, fixed: { checkedAt: now().toISOString(), advisories: [{ id: 'CVE-2026-1000' }] },
+        affected: { checkedAt: now().toISOString(), advisories: [{ id: 'CVE-2026-2000' }] } } };
+    },
+    send: async (message) => {
+      const { value } = await store.read(releaseFile);
+      assert.equal(value.pending[0].version, version);
+      sent.push(message);
+    },
+  });
+  const backfill = await run();
+  assert.equal(backfill.detailsChecked, 1);
+  assert.equal(backfill.sent, 0);
+  assert.equal((await store.read(releaseFile)).value.entries.php.details.version, version);
+  version = '8.5.5';
+  await run();
+  assert.match(sent[0], /1 CVE diperbaiki · 1 CVE masih memengaruhi \(CVE-2026-1000, CVE-2026-2000\)/);
+  assert.match(sent[0], /https:\/\/app-information\.vercel\.app\/releases\/php\?version=8\.5\.5/);
+
+  version = '8.5.6';
+  sourceFailed = true;
+  const delayed = await run();
+  assert.equal(delayed.failed, 0);
+  assert.equal(delayed.detailsFailed, 1);
+  assert.match(sent[1], /version=8\.5\.6/);
+  assert.doesNotMatch(sent[1], /CVE-2026/);
+  assert.equal((await store.read(releaseFile)).value.entries.php.details, undefined);
+
+  const [queued] = telegramMessages([{ id: 'php:8.5.2', channel: 'Stable', name: 'PHP', previousVersion: '8.5.1', version: '8.5.2', url }], 4096, origin);
+  assert.match(queued.text, /\/releases\/php\?version=8\.5\.2/);
+});
+
 test('failed content sync keeps the prior result for only the failed source', async () => {
   const store = memoryStore();
   const previous = [{ title: 'Policy' }];

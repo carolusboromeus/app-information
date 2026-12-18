@@ -481,7 +481,12 @@ test('records actual failures and keeps rate-limited or deadline-deferred checks
   const failed = await collect(['php-github-advisories'], async () => new Response(null, { status: 502 }));
   assert.equal(failed['php-github-advisories'].deferred, false);
   assert.equal(failed['php-github-advisories'].reason, 'HTTP 502');
-  assert.match(failed['php-github-advisories'].endpoint, /api\.github\.com\/repos\/php\/php-src/);
+  assert.equal(failed['php-github-advisories'].endpoint, 'https://github.com/php/php-src/security/advisories');
+  const attempts = failed['php-github-advisories'].attempts;
+  assert.equal(attempts.length, 3);
+  assert.match(attempts[0].endpoint, /api\.github\.com\/repos\/php\/php-src/);
+  assert.deepEqual(attempts.map((attempt) => attempt.httpStatus), [502, 502, 502]);
+  assert.ok(attempts.every((attempt) => attempt.durationMs >= 0 && !attempt.endpoint.includes('?')));
   const delayed = updateSecurityAlerts(initialized, failed, later);
   const waiting = updateSecurityAlerts(delayed, first, later);
   assert.equal(waiting.sources['php-github-advisories'].delayed, true);
@@ -531,4 +536,125 @@ test('can check all 102 configured sources in a single healthy scheduled run', a
   const updates = await collectSecurityAlerts({ now: new Date(timestamp), signal: AbortSignal.timeout(6_000), request });
   assert.equal(Object.keys(updates).length, securitySources.length);
   assert.deepEqual(Object.entries(updates).filter(([, update]) => update.items === null || update.partial || update.deferred), []);
+});
+
+test('retries transient GitHub errors once and skips retries for permission and rate failures', async () => {
+  const id = 'go-github-advisories';
+  for (const error of [new DOMException('Timeout', 'TimeoutError'), new TypeError('network'), 503]) {
+    let calls = 0;
+    const result = await collect([id], async (url) => {
+      assert.equal(url, byId(id).url);
+      if (calls++) return Response.json([]);
+      if (typeof error === 'number') return new Response(null, { status: error });
+      throw error;
+    });
+    assert.equal(calls, 2);
+    assert.deepEqual(result[id].items, []);
+    assert.equal(result[id].partial, false);
+  }
+  for (const status of [403, 429]) {
+    let calls = 0;
+    const result = await collect([id], async () => {
+      calls++;
+      return new Response(null, { status });
+    });
+    assert.equal(calls, 1);
+    assert.equal(result[id].deferred, status === 429);
+  }
+});
+
+test('uses GitHub HTML after two timeouts and only accepts explicit repository-specific empty lists', async () => {
+  const id = 'go-github-advisories';
+  const fallback = (html) => collect([id], async (url) => {
+    if (url === byId(id).url) throw new DOMException('Timeout', 'TimeoutError');
+    assert.equal(url, 'https://github.com/golang/go/security/advisories');
+    return new Response(html);
+  });
+  const empty = '<h2>There aren&#39;t any published security advisories</h2>';
+  assert.deepEqual((await fallback('<main><h1>Security: golang/go</h1>' + empty + '</main>'))[id].items, []);
+  assert.equal((await fallback('<h1>Security: different/project</h1>' + empty))[id].items, null);
+  const invalid = (await fallback('<main>Sign in</main>'))[id];
+  assert.equal(invalid.items, null);
+  assert.equal(invalid.attempts.length, 3);
+  assert.equal(invalid.attempts[0].reason, 'Request timed out');
+  assert.equal(invalid.attempts[2].httpStatus, 200);
+});
+
+test('retains PHP advisory identity and CVEs when GitHub alternates between JSON and HTML', async () => {
+  const id = 'php-github-advisories';
+  const url = 'https://github.com/php/php-src/security/advisories/GHSA-abcd-1234-efgh';
+  const api = await collect([id], async () => Response.json([{ state: 'published', html_url: url, summary: 'PHP security fix',
+    cve_id: 'CVE-2026-10001', published_at: '2026-12-15T10:00:00Z', description: 'Security fix for PHP.' }]));
+  const page = await collect([id], async (target) => target === byId(id).url ? new Response(null, { status: 502 })
+    : new Response('<main><li><a href="' + url + '">PHP security fix</a> published '
+      + '<relative-time datetime="2026-12-15T10:00:00Z"></relative-time> by maintainer <span>High</span></li></main>'));
+  assert.equal(page[id].items[0].severity, 'high');
+  assert.equal(page[id].items[0].url, url);
+  for (const [first, second] of [[api, page], [page, api]]) {
+    const baseline = updateSecurityAlerts(emptySecurityAlerts, first, timestamp);
+    const next = updateSecurityAlerts(baseline, second, later);
+    assert.deepEqual(Object.keys(next.entries), Object.keys(baseline.entries));
+    assert.deepEqual(Object.values(next.entries)[0].cves, ['CVE-2026-10001']);
+    assert.equal(next.pending.length, 0);
+  }
+});
+
+test('parses relative Google Groups links, plain short dates and schedules without fetching complete previews', async () => {
+  const id = 'go-announce';
+  const calls = [];
+  const result = await collect([id], async (url) => {
+    calls.push(url);
+    if (url.includes('/feed/')) return new Response(null, { status: 404 });
+    return new Response('<main><div><span>Dec 2</span><a href="./g/golang-announce/c/abc">'
+      + '<span>[security] Go 1.27.5 and Go 1.26.12 pre-announcement</span>'
+      + '<span>We plan to issue Go 1.27.5 and Go 1.26.12 on Tuesday, December 8.</span></a></div></main>');
+  });
+  assert.equal(calls.length, 2);
+  const alert = result[id].items[0];
+  assert.equal(alert.url, 'https://groups.google.com/g/golang-announce/c/abc');
+  assert.equal(alert.title, '[security] Go 1.27.5 and Go 1.26.12 pre-announcement');
+  assert.equal(alert.publishedAt, '2026-12-02');
+  assert.equal(alert.scheduledAt, '2026-12-08');
+  assert.equal(result[id].partial, false);
+});
+
+test('keeps Go pre-announcement warning if only published release history is readable', async () => {
+  const id = 'go-announce';
+  const result = await collect([id], async (url) => url.includes('groups.google.com')
+    ? new Response('<html><body>Sign in</body></html>')
+    : new Response('<main><p>go1.27.5 (released 2026-12-08) includes security fixes.</p></main>'));
+  assert.equal(result[id].items.length, 1);
+  assert.equal(result[id].partial, true);
+  assert.equal(result[id].attempts.length, 2);
+  assert.equal(result[id].endpoint, byId(id).url);
+  assert.equal(updateSecurityAlerts(emptySecurityAlerts, result, timestamp).sources[id].delayed, true);
+});
+
+test('uses Django date index, skips old posts and reads only incomplete previews', async () => {
+  const root = 'https://www.mail-archive.com/django-announce@googlegroups.com/';
+  const calls = [];
+  const result = await collect(['django-announce'], async (url) => {
+    if (url.includes('groups.google.com')) return new Response(null, { status: 403 });
+    calls.push(url);
+    if (url === root + 'maillist.html') return new Response('<ul>'
+      + '<li>2026/12/15 <a href="msg00302.html">[django-announce] Django security releases issued: 6.1.4</a></li>'
+      + '<li>2026/12/09 <a href="msg00301.html">[django-announce] Notice of upcoming Django security releases (6.1.4)</a></li>'
+      + '<li>2026/01/07 <a href="msg00283.html">[django-announce] Notice of upcoming Django security releases (6.0.1)</a></li></ul>');
+    return new Response('<pre>Django security releases will be released on December 15, 2026 at 13:00 UTC.</pre>');
+  });
+  assert.deepEqual(calls, [root + 'maillist.html', root + 'msg00301.html']);
+  assert.equal(result['django-announce'].items.length, 2);
+  assert.equal(result['django-announce'].items[1].scheduledAt, '2026-12-15T13:00:00.000Z');
+});
+
+test('reserves a first GitHub API check for every repository before spending quota on retries', async () => {
+  const sources = securitySources.filter((source) => source.type === 'github-advisories');
+  const checked = [];
+  const request = async (url) => {
+    if (url.startsWith('https://api.github.com/')) checked.push(url);
+    return new Response(null, { status: 503 });
+  };
+  await collectSecurityAlerts({ sources, request, now: new Date(timestamp), signal: AbortSignal.timeout(6_000) });
+  assert.equal(checked.length, 45);
+  assert.equal(new Set(checked).size, sources.length);
 });

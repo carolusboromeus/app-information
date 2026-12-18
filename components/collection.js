@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { formatCheck, formatDate } from './dashboard.js';
 import { releaseColumns, sortReleases } from './release-sort.js';
 
@@ -137,35 +137,95 @@ function ContentList({ items, events, alerts }) {
 
 function ProgramFilter({ programs, selected, onChange }) {
   const [search, setSearch] = useState('');
+  const [open, setOpen] = useState(false);
+  const filter = useRef(null);
+  const toggle = useRef(null);
+  const panel = useRef(null);
+
+  useLayoutEffect(() => {
+    if (!open) return;
+    const dropdown = panel.current;
+    const viewport = window.visualViewport;
+    function position() {
+      const rect = toggle.current.getBoundingClientRect();
+      const left = viewport?.offsetLeft ?? 0;
+      const top = viewport?.offsetTop ?? 0;
+      const width = viewport?.width ?? window.innerWidth;
+      const height = viewport?.height ?? window.innerHeight;
+      const below = top + height - rect.bottom - 14;
+      const above = rect.top - top - 14;
+      const upward = below < 340 && above > below;
+      dropdown.style.maxWidth = Math.max(0, width - 20) + 'px';
+      dropdown.style.maxHeight = Math.max(0, upward ? above : below) + 'px';
+      dropdown.style.left = Math.max(left + 10, Math.min(rect.right, left + width - 10) - dropdown.offsetWidth) - rect.left + 'px';
+      dropdown.classList.toggle('opens-up', upward);
+    }
+    position();
+    dropdown.querySelector('input[type="search"]').focus({ preventScroll: true });
+    window.addEventListener('resize', position);
+    window.addEventListener('scroll', position, true);
+    viewport?.addEventListener('resize', position);
+    viewport?.addEventListener('scroll', position);
+    return () => {
+      window.removeEventListener('resize', position);
+      window.removeEventListener('scroll', position, true);
+      viewport?.removeEventListener('resize', position);
+      viewport?.removeEventListener('scroll', position);
+    };
+  }, [open]);
+
+  useEffect(() => {
+    if (!open) return;
+    function closeOutside(event) {
+      if (!filter.current.contains(event.target)) setOpen(false);
+    }
+    document.addEventListener('pointerdown', closeOutside);
+    document.addEventListener('focusin', closeOutside);
+    return () => {
+      document.removeEventListener('pointerdown', closeOutside);
+      document.removeEventListener('focusin', closeOutside);
+    };
+  }, [open]);
+
   const choices = [...programs].sort((a, b) => a.name.localeCompare(b.name))
     .filter(({ name }) => name.toLowerCase().includes(search.trim().toLowerCase()));
   const selectedName = selected.length === 1 ? programs.find(({ id }) => id === selected[0])?.name : null;
 
   return (
-    <div className="program-filter">
+    <div className="program-filter" ref={filter} onKeyDown={(event) => {
+      if (open && event.key === 'Escape') {
+        event.preventDefault();
+        setOpen(false);
+        toggle.current.focus();
+      }
+    }}>
       <span id="program-filter-label">Program</span>
-      <details>
-        <summary aria-labelledby="program-filter-label program-filter-value" className="program-filter-toggle">
+      <div className="program-filter-anchor">
+        <button type="button" ref={toggle} className="program-filter-toggle" onClick={() => setOpen(!open)}
+          aria-expanded={open} aria-controls={open ? 'program-filter-panel' : undefined}
+          aria-labelledby="program-filter-label program-filter-value">
           <span id="program-filter-value">{selectedName ?? (selected.length ? selected.length + ' selected' : 'All programs')}</span>
-        </summary>
-        <div className="program-filter-panel">
-          <label>
-            <span className="sr-only">Search programs</span>
-            <input type="search" placeholder="Search programs" value={search} onChange={(event) => setSearch(event.target.value)} />
-          </label>
-          <div className="program-filter-options" role="group" aria-label="Programs">
-            {choices.map(({ id, name }) => (
-              <label key={id} className="program-filter-choice">
-                <input type="checkbox" checked={selected.includes(id)}
-                  onChange={(event) => onChange(event.target.checked ? [...selected, id] : selected.filter((value) => value !== id))} />
-                <span>{name}</span>
-              </label>
-            ))}
-            {!choices.length && <p className="text-sm text-[var(--muted)]">No matching programs.</p>}
+        </button>
+        {open && (
+          <div id="program-filter-panel" ref={panel} className="program-filter-panel">
+            <label>
+              <span className="sr-only">Search programs</span>
+              <input type="search" placeholder="Search programs" value={search} onChange={(event) => setSearch(event.target.value)} />
+            </label>
+            <div className="program-filter-options" role="group" aria-label="Programs">
+              {choices.map(({ id, name }) => (
+                <label key={id} className="program-filter-choice">
+                  <input type="checkbox" checked={selected.includes(id)}
+                    onChange={(event) => onChange(event.target.checked ? [...selected, id] : selected.filter((value) => value !== id))} />
+                  <span>{name}</span>
+                </label>
+              ))}
+              {!choices.length && <p className="text-sm text-[var(--muted)]">No matching programs.</p>}
+            </div>
+            {selected.length > 0 && <button type="button" className="source-link" onClick={() => onChange([])}>Clear selection</button>}
           </div>
-          {selected.length > 0 && <button type="button" className="source-link" onClick={() => onChange([])}>Clear selection</button>}
-        </div>
-      </details>
+        )}
+      </div>
     </div>
   );
 }
@@ -231,7 +291,7 @@ export default function Collection({ title, type, items, emptyMessage, filters, 
   }
 
   return (
-    <section className="collection" aria-labelledby="collection-title">
+    <section className={isAlerts ? "collection alerts-collection" : "collection"} aria-labelledby="collection-title">
       <div className="collection-heading">
         <div>
           <h2 id="collection-title">{title}</h2>

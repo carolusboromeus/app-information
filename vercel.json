@@ -6,6 +6,11 @@
       "path": "/api/check-releases",
       "requestMethod": "POST"
     },
+    "sync-security-alerts": {
+      "schedule": "30 * * * *",
+      "path": "/api/sync-security-alerts",
+      "requestMethod": "POST"
+    },
     "sync-content": {
       "schedule": "0 7 * * *",
       "timezone": "Asia/Jakarta",

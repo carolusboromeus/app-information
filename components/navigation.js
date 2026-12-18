@@ -5,6 +5,7 @@ import { usePathname } from 'next/navigation';
 
 const pages = [
   { label: 'Releases', href: '/releases' },
+  { label: 'Security Alerts', href: '/security-alerts' },
   { label: 'News', href: '/news' },
   { label: 'Events', href: '/events' },
 ];

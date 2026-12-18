@@ -1,7 +1,7 @@
 'use client';
 
 import { useState } from 'react';
-import { formatDate } from './dashboard.js';
+import { formatCheck, formatDate } from './dashboard.js';
 import { releaseColumns, sortReleases } from './release-sort.js';
 
 function ReleaseStatus({ status }) {
@@ -90,11 +90,15 @@ function ReleaseCards({ items }) {
   );
 }
 
-function ContentList({ items, events }) {
+function AlertDate({ value }) {
+  return <time dateTime={value}>{value.length === 10 ? formatDate(value) : formatCheck(value) + ' WIB'}</time>;
+}
+
+function ContentList({ items, events, alerts }) {
   return (
     <ul className="content-list">
       {items.map((item) => (
-        <li key={`${item.url}|${events ? item.title : ''}`}>
+        <li key={alerts ? item.id : `${item.url}|${events ? item.title : ''}`}>
           {events && (
             <div className="event-date">
               <time dateTime={item.startDate}>{formatDate(item.startDate)}</time>
@@ -103,16 +107,26 @@ function ContentList({ items, events }) {
           )}
           <div className="content-entry">
             <div className="flex flex-wrap items-center gap-2">
-              <span className="pill">{item.category ?? item.region}</span>
+              <span className={'pill ' + (alerts && item.category === 'Upcoming Security Release' ? 'pill-warning' : '')}>{item.category ?? item.region}</span>
+              {alerts && item.severity && <span className={'pill capitalize ' + (['critical', 'high'].includes(item.severity) ? 'pill-warning' : '')}>{item.severity}</span>}
               {item.draft && <span className="pill pill-warning">Draft</span>}
               {item.online && <span className="pill pill-lts">Online</span>}
             </div>
-            <h3><a href={item.url}>{item.title}</a></h3>
+            <h3 className="break-words"><a href={item.url}>{item.title}</a></h3>
+            {alerts && item.summary && <p className="my-2 break-words text-sm leading-relaxed text-[var(--muted)]">{item.summary}</p>}
+            {alerts && item.scheduledAt && (
+              <p className="my-2 text-sm font-semibold">Announced schedule <AlertDate value={item.scheduledAt} />
+                {item.scheduledEndAt && <> – <AlertDate value={item.scheduledEndAt} /></>}</p>
+            )}
+            {alerts && item.cves?.length > 0 && <p className="my-2 break-words text-xs text-[var(--muted)]">{item.cves.join(' · ')}</p>}
             <div className="entry-meta">
               <span>{item.source}</span>
               {events
                 ? item.location && !item.online && <span>{item.location}</span>
-                : <><span>{item.region}</span>{item.publishedOn && <time dateTime={item.publishedOn}>{formatDate(item.publishedOn)}</time>}</>}
+                : alerts ? <>
+                  <strong>{item.programNames}</strong>
+                  <span>{item.publishedAt ? 'Published ' : 'First seen '}<AlertDate value={item.publishedAt ?? item.firstSeenAt} /></span>
+                </> : <><span>{item.region}</span>{item.publishedOn && <time dateTime={item.publishedOn}>{formatDate(item.publishedOn)}</time>}</>}
             </div>
           </div>
         </li>
@@ -121,20 +135,24 @@ function ContentList({ items, events }) {
   );
 }
 
-export default function Collection({ title, type, items, emptyMessage, filters, filterLabel }) {
+export default function Collection({ title, type, items, emptyMessage, filters, filterLabel, programs = [] }) {
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState('');
   const [channel, setChannel] = useState('');
+  const [program, setProgram] = useState('');
   const [sort, setSort] = useState({ column: '', direction: 'ascending' });
   const isReleases = type === 'releases';
+  const isAlerts = type === 'security-alerts';
   const channels = isReleases ? [...new Set(items.map((item) => item.channel))].sort() : [];
   const sortedColumn = releaseColumns.find(({ key }) => key === sort.column);
   const search = query.trim().toLowerCase();
   const visible = items.filter((item) => {
-    const keys = [item.name, item.title, item.source, item.version, item.channel, item.category, item.region, item.location];
+    const keys = [item.name, item.title, item.source, item.version, item.channel, item.category, item.region, item.location,
+      item.summary, item.programNames, item.cves?.join(' ')];
     const filterMatch = !filter || (filter === 'Online' ? item.online : (type === 'events' ? item.region : item.category) === filter);
     const channelMatch = !isReleases || !channel || item.channel === channel;
-    return filterMatch && channelMatch && (!search || keys.some((value) => value?.toLowerCase().includes(search)));
+    const programMatch = !isAlerts || !program || item.programs.includes(program);
+    return filterMatch && channelMatch && programMatch && (!search || keys.some((value) => value?.toLowerCase().includes(search)));
   });
   const orderedReleases = isReleases ? sortReleases(visible, sort) : visible;
 
@@ -158,7 +176,7 @@ export default function Collection({ title, type, items, emptyMessage, filters, 
         <div className="collection-controls">
           <label>
             <span>Search</span>
-            <input type="search" placeholder={`Search ${type}`} value={query} onChange={(event) => setQuery(event.target.value)} />
+            <input type="search" placeholder={isAlerts ? "Search alerts" : "Search " + type} value={query} onChange={(event) => setQuery(event.target.value)} />
           </label>
           <label>
             <span>{filterLabel}</span>
@@ -167,6 +185,15 @@ export default function Collection({ title, type, items, emptyMessage, filters, 
               {filters.map((value) => <option key={value}>{value}</option>)}
             </select>
           </label>
+          {isAlerts && (
+            <label>
+              <span>Program</span>
+              <select className="max-w-full" value={program} onChange={(event) => setProgram(event.target.value)}>
+                <option value="">All programs</option>
+                {[...programs].sort((a, b) => a.name.localeCompare(b.name)).map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
+              </select>
+            </label>
+          )}
           {isReleases && (
             <>
               <label>
@@ -200,7 +227,7 @@ export default function Collection({ title, type, items, emptyMessage, filters, 
       ) : isReleases ? (
         <><ReleaseTable items={orderedReleases} sort={sort} onSort={toggleSort} /><ReleaseCards items={orderedReleases} /></>
       ) : (
-        <ContentList items={visible} events={type === 'events'} />
+        <ContentList items={visible} events={type === 'events'} alerts={isAlerts} />
       )}
     </section>
   );

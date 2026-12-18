@@ -12,7 +12,8 @@ export default async function SecurityAlertsPage() {
   const { value, unavailable } = await viewSnapshot(securityAlertFile, emptySecurityAlerts);
   const names = new Map(securityPrograms.map(({ id, name }) => [id, name]));
   const delayed = securitySources.filter(({ id }) => value.sources[id]?.delayed);
-  const awaiting = securitySources.filter(({ id }) => !value.sources[id]?.successfulAt && !value.sources[id]?.delayed);
+  const awaiting = securitySources.filter(({ id }) => !value.sources[id]?.delayed
+    && (!value.sources[id]?.successfulAt || value.sources[id]?.deferred));
   const time = new Date();
   const now = time.toISOString();
   const localDate = today(time);
@@ -30,17 +31,25 @@ export default async function SecurityAlertsPage() {
     <>
       <DashboardHeader title="Security Alerts" description="Security release announcements and published advisories from the software projects you track."
         checkedAt={value.checkedAt} unavailable={unavailable} delayed={delayed.length > 0} />
-      {value.checkedAt && (delayed.length > 0 || awaiting.length > 0) && (
+      {delayed.length > 0 && (
         <details className="inline-status">
-          <summary className="cursor-pointer font-medium">
-            {delayed.length > 0 && (delayed.length + ' sources delayed')}
-            {delayed.length > 0 && awaiting.length > 0 && ' · '}
-            {awaiting.length > 0 && (awaiting.length + ' sources awaiting their first check')}
-          </summary>
-          <div className="mt-2 break-words text-sm">
-            {delayed.length > 0 && <p>Last available announcements are retained for {delayed.map(({ name }) => name).join(', ')}.</p>}
-            {awaiting.length > 0 && <p>Initial checks are in progress for {awaiting.map(({ name }) => name).join(', ')}.</p>}
-          </div>
+          <summary className="cursor-pointer font-medium">{delayed.length} sources delayed</summary>
+          <p className="mt-2 text-sm">Last available announcements are retained.</p>
+          <ul className="mt-2 space-y-1 break-words text-sm">
+            {delayed.map(({ id, name }) => (
+              <li key={id}><strong>{name}</strong>{' — '}{value.sources[id]?.reason ?? 'Awaiting a fresh check'}</li>
+            ))}
+          </ul>
+        </details>
+      )}
+      {value.checkedAt && awaiting.length > 0 && (
+        <details className="mt-3 rounded-lg border border-[var(--line)] bg-white px-4 py-3 text-sm text-[var(--muted)]">
+          <summary className="cursor-pointer font-medium">{awaiting.length} sources queued for a check</summary>
+          <ul className="mt-2 space-y-1 break-words">
+            {awaiting.map(({ id, name }) => (
+              <li key={id}>{name}{value.sources[id]?.deferredReason && <> — {value.sources[id].deferredReason}</>}</li>
+            ))}
+          </ul>
         </details>
       )}
       <Collection title="Security announcements" type="security-alerts" items={items}

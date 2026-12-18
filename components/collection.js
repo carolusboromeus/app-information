@@ -135,11 +135,71 @@ function ContentList({ items, events, alerts }) {
   );
 }
 
+function ProgramFilter({ programs, selected, onChange }) {
+  const [search, setSearch] = useState('');
+  const choices = [...programs].sort((a, b) => a.name.localeCompare(b.name))
+    .filter(({ name }) => name.toLowerCase().includes(search.trim().toLowerCase()));
+  const selectedName = selected.length === 1 ? programs.find(({ id }) => id === selected[0])?.name : null;
+
+  return (
+    <div className="program-filter">
+      <span id="program-filter-label">Program</span>
+      <details>
+        <summary aria-labelledby="program-filter-label program-filter-value" className="program-filter-toggle">
+          <span id="program-filter-value">{selectedName ?? (selected.length ? selected.length + ' selected' : 'All programs')}</span>
+        </summary>
+        <div className="program-filter-panel">
+          <label>
+            <span className="sr-only">Search programs</span>
+            <input type="search" placeholder="Search programs" value={search} onChange={(event) => setSearch(event.target.value)} />
+          </label>
+          <div className="program-filter-options" role="group" aria-label="Programs">
+            {choices.map(({ id, name }) => (
+              <label key={id} className="program-filter-choice">
+                <input type="checkbox" checked={selected.includes(id)}
+                  onChange={(event) => onChange(event.target.checked ? [...selected, id] : selected.filter((value) => value !== id))} />
+                <span>{name}</span>
+              </label>
+            ))}
+            {!choices.length && <p className="text-sm text-[var(--muted)]">No matching programs.</p>}
+          </div>
+          {selected.length > 0 && <button type="button" className="source-link" onClick={() => onChange([])}>Clear selection</button>}
+        </div>
+      </details>
+    </div>
+  );
+}
+
+function Pagination({ count, page, size, onChange }) {
+  const totalPages = Math.ceil(count / size);
+  const numbers = [...new Set([1, page - 1, page, page + 1, totalPages])]
+    .filter((number) => number >= 1 && number <= totalPages).sort((a, b) => a - b);
+  return (
+    <nav className="content-pagination" aria-label="Pagination">
+      <p role="status">Showing {(page - 1) * size + 1}–{Math.min(page * size, count)} of {count} results</p>
+      {totalPages > 1 && <div className="pagination-controls">
+        <button type="button" disabled={page === 1} onClick={() => onChange(page - 1)}>Previous</button>
+        {numbers.map((number, index) => (
+          <span key={number} className="pagination-number">
+            {index > 0 && number - numbers[index - 1] > 1 && <span className="pagination-ellipsis" aria-hidden="true">…</span>}
+            <button type="button" aria-label={'Page ' + number} aria-current={number === page ? 'page' : undefined}
+              onClick={() => onChange(number)}>{number}</button>
+          </span>
+        ))}
+        <button type="button" disabled={page === totalPages} onClick={() => onChange(page + 1)}>Next</button>
+      </div>}
+    </nav>
+  );
+}
+
+const contentPageSize = 20;
+
 export default function Collection({ title, type, items, emptyMessage, filters, filterLabel, programs = [] }) {
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState('');
   const [channel, setChannel] = useState('');
-  const [program, setProgram] = useState('');
+  const [selectedPrograms, setSelectedPrograms] = useState([]);
+  const [page, setPage] = useState(1);
   const [sort, setSort] = useState({ column: '', direction: 'ascending' });
   const isReleases = type === 'releases';
   const isAlerts = type === 'security-alerts';
@@ -151,10 +211,17 @@ export default function Collection({ title, type, items, emptyMessage, filters, 
       item.summary, item.programNames, item.cves?.join(' ')];
     const filterMatch = !filter || (filter === 'Online' ? item.online : (type === 'events' ? item.region : item.category) === filter);
     const channelMatch = !isReleases || !channel || item.channel === channel;
-    const programMatch = !isAlerts || !program || item.programs.includes(program);
+    const programMatch = !isAlerts || !selectedPrograms.length || item.programs.some((id) => selectedPrograms.includes(id));
     return filterMatch && channelMatch && programMatch && (!search || keys.some((value) => value?.toLowerCase().includes(search)));
   });
   const orderedReleases = isReleases ? sortReleases(visible, sort) : visible;
+  const currentPage = Math.min(page, Math.max(1, Math.ceil(visible.length / contentPageSize)));
+  const pageItems = visible.slice((currentPage - 1) * contentPageSize, currentPage * contentPageSize);
+
+  function changePage(next) {
+    setPage(next);
+    document.getElementById('collection-title')?.scrollIntoView?.({ block: 'start' });
+  }
 
   function toggleSort(column) {
     setSort((current) => ({
@@ -176,24 +243,17 @@ export default function Collection({ title, type, items, emptyMessage, filters, 
         <div className="collection-controls">
           <label>
             <span>Search</span>
-            <input type="search" placeholder={isAlerts ? "Search alerts" : "Search " + type} value={query} onChange={(event) => setQuery(event.target.value)} />
+            <input type="search" placeholder={isAlerts ? "Search alerts" : "Search " + type} value={query} onChange={(event) => { setQuery(event.target.value); setPage(1); }} />
           </label>
           <label>
             <span>{filterLabel}</span>
-            <select value={filter} onChange={(event) => setFilter(event.target.value)}>
+            <select value={filter} onChange={(event) => { setFilter(event.target.value); setPage(1); }}>
               <option value="">All {filterLabel === "Category" ? "categories" : "regions"}</option>
               {filters.map((value) => <option key={value}>{value}</option>)}
             </select>
           </label>
-          {isAlerts && (
-            <label>
-              <span>Program</span>
-              <select className="max-w-full" value={program} onChange={(event) => setProgram(event.target.value)}>
-                <option value="">All programs</option>
-                {[...programs].sort((a, b) => a.name.localeCompare(b.name)).map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
-              </select>
-            </label>
-          )}
+          {isAlerts && <ProgramFilter programs={programs} selected={selectedPrograms}
+            onChange={(selection) => { setSelectedPrograms(selection); setPage(1); }} />}
           {isReleases && (
             <>
               <label>
@@ -227,7 +287,10 @@ export default function Collection({ title, type, items, emptyMessage, filters, 
       ) : isReleases ? (
         <><ReleaseTable items={orderedReleases} sort={sort} onSort={toggleSort} /><ReleaseCards items={orderedReleases} /></>
       ) : (
-        <ContentList items={visible} events={type === 'events'} alerts={isAlerts} />
+        <>
+          <ContentList items={pageItems} events={type === 'events'} alerts={isAlerts} />
+          <Pagination count={visible.length} page={currentPage} size={contentPageSize} onChange={changePage} />
+        </>
       )}
     </section>
   );

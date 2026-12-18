@@ -170,7 +170,7 @@ test('persists the alert outbox before Telegram, retries delivery, and avoids re
   assert.equal((await store.read(securityAlertFile)).value.pending.length, 0);
 });
 
-test('bounds concurrent lookups and rotates public repository advisory requests', async () => {
+test('bounds concurrent lookups and checks all public repository advisories when capacity is available', async () => {
   const sources = securitySources.filter(({ type }) => type === 'github-advisories');
   const called = [];
   let active = 0;
@@ -184,7 +184,8 @@ test('bounds concurrent lookups and rotates public repository advisory requests'
     return Response.json([]);
   };
   const first = await collectSecurityAlerts({ sources, request, now: new Date(timestamp), signal: AbortSignal.timeout(6_000) });
-  assert.equal(called.length, 24);
+  assert.equal(called.length, sources.length);
+  assert.equal(Object.values(first).filter((update) => update.deferred).length, 0);
   assert.ok(peak <= 8);
   const previous = Object.fromEntries(Object.keys(first).map((id) => [id, { attemptedAt: timestamp }]));
   const second = await collectSecurityAlerts({ sources, request, previous, now: new Date(later), signal: AbortSignal.timeout(6_000) });
@@ -339,4 +340,195 @@ test('includes Oracle pre-release announcements only when MySQL is explicitly in
   assert.equal(result['mysql-alerts'].items.length, 1);
   assert.equal(result['mysql-alerts'].items[0].category, 'Upcoming Security Release');
   assert.equal(result['mysql-alerts'].items[0].scheduledAt, '2026-12-17T16:00:00.000Z');
+});
+
+test('uses the official Node.js vulnerability RSS and raw publisher article when the HTML article is blocked', async () => {
+  const post = 'https://nodejs.org/en/blog/vulnerability/december-fixture';
+  const result = await collect(['node-news'], async (url) => {
+    if (url === 'https://nodejs.org/en/feed/vulnerability.xml') return new Response('<rss><channel><item><title>December security releases</title>'
+      + '<link>https://nodejs.org/blog/vulnerability/december-fixture</link><pubDate>Wed, 16 Dec 2026 12:00:00 GMT</pubDate>'
+      + '<description>Upcoming security release scheduled for December 17, 2026.</description></item></channel></rss>');
+    if (url === post) return new Response(null, { status: 403 });
+    assert.match(url, /raw\.githubusercontent\.com\/nodejs\/nodejs\.org\/.*\/december-fixture\.md$/);
+    return new Response('---\ntitle: December security releases\ndate: 2026-12-16\n---\n## Security releases available\n\nUpdates are now available to address security vulnerabilities.');
+  });
+  const update = result['node-news'];
+  assert.equal(update.partial, false);
+  assert.equal(update.items[0].category, 'Security Release');
+  assert.equal(update.items[0].url, post);
+});
+
+test('falls back from the Go mailing list feed to the public discussion archive', async () => {
+  const group = byId('go-announce').url;
+  const result = await collect(['go-announce'], async (url) => {
+    if (url.includes('/feed/')) return new Response(null, { status: 404 });
+    if (url === group) return new Response('<main><div><a href="/g/golang-announce/c/message">Go Team</a>'
+      + '<a href="/g/golang-announce/c/message">[security] Go 1.27.6 pre-announcement</a>'
+      + '<time datetime="2026-12-16T14:00:00Z">Dec 16</time><p>We will release security fixes.</p></div></main>');
+    assert.equal(url, group + '/c/message');
+    return new Response('<main><article><h1>[security] Go 1.27.6 pre-announcement</h1><time datetime="2026-12-16T14:00:00Z"></time>'
+      + '<p>We will release security fixes on December 17, 2026 at 14:00 UTC.</p></article></main>');
+  });
+  assert.equal(result['go-announce'].items[0].category, 'Upcoming Security Release');
+  assert.equal(result['go-announce'].items[0].scheduledAt, '2026-12-17T14:00:00.000Z');
+  assert.equal(result['go-announce'].partial, false);
+});
+
+test('uses the public Django mailing archive after the primary feed and group are blocked', async () => {
+  const mirror = 'https://www.mail-archive.com/django-announce@googlegroups.com/';
+  const result = await collect(['django-announce'], async (url) => {
+    if (url.startsWith('https://groups.google.com/')) return new Response(null, { status: 403 });
+    if (url === mirror) return new Response('<main><ul><li><a href="msg00001.html">[django-announce] Notice of upcoming Django security releases (6.1.4)</a></li></ul></main>');
+    assert.equal(url, mirror + 'msg00001.html');
+    return new Response('<article><h1>[django-announce] Notice of upcoming Django security releases (6.1.4)</h1>'
+      + '<span class="date">Wed, 16 Dec 2026 12:00:00 UTC</span>'
+      + '<div class="msgBody">Django will release security fixes on Thursday, December 17, 2026 at 14:00 UTC.</div></article>');
+  });
+  const alert = result['django-announce'].items[0];
+  assert.equal(alert.source, 'django-announce (public archive)');
+  assert.equal(alert.scheduledAt, '2026-12-17T14:00:00.000Z');
+  assert.equal(alert.publishedAt, '2026-12-16T12:00:00.000Z');
+  assert.equal(result['django-announce'].partial, false);
+
+  const existing = { ...alert, id: 'original-google-group-id', url: 'https://groups.google.com/g/django-announce/c/message', source: 'django-announce' };
+  const baseline = updateSecurityAlerts(emptySecurityAlerts, { 'django-announce': { ...result['django-announce'], items: [existing] } }, timestamp);
+  const next = updateSecurityAlerts(baseline, result, later);
+  assert.equal(Object.keys(next.entries).length, 1);
+  assert.equal(next.pending.length, 0);
+});
+
+test('uses the public Ubuntu security notices listing when both XML feeds fail', async () => {
+  const result = await collect(['ubuntu-notices'], async (url) => {
+    if (url.endsWith('.xml')) return new Response(null, { status: 403 });
+    assert.equal(url, 'https://ubuntu.com/security/notices');
+    return new Response('<main><article><h2><a href="/security/notices/USN-9999-1">USN-9999-1: Package vulnerabilities</a></h2>'
+      + '<time datetime="2026-12-15">15 December 2026</time><p>A security update is available.</p></article></main>');
+  });
+  assert.equal(result['ubuntu-notices'].items[0].url, 'https://ubuntu.com/security/notices/USN-9999-1');
+  assert.equal(result['ubuntu-notices'].items[0].category, 'Security Advisory');
+  assert.equal(result['ubuntu-notices'].partial, false);
+});
+
+test('MySQL accepts combined product rows and does not request old advisories', async () => {
+  const index = byId('mysql-community').url;
+  const calls = [];
+  const result = await collect(['mysql-community'], async (url) => {
+    calls.push(url);
+    if (url === index) return new Response('<a href="2026-11-24/">2026/11/24</a><a href="2026-06-16/">2026/06/16</a>');
+    return new Response('<table><tr><th>CVE ID</th><th>Product</th><th>Supported Versions Affected</th></tr>'
+      + '<tr><td>CVE-2026-1001</td><td>MySQL Server, MySQL Cluster</td><td>8.4</td></tr>'
+      + '<tr><td>CVE-2026-1002</td><td>MySQL Cluster</td><td>8.4</td></tr></table>');
+  });
+  assert.deepEqual(result['mysql-community'].items[0].cves, ['CVE-2026-1001']);
+  assert.equal(calls.length, 2);
+  assert.equal(result['mysql-community'].partial, false);
+});
+
+test('reads the MariaDB security category HTML when feeds are unavailable', async () => {
+  const result = await collect(['mariadb-news'], async (url) => {
+    if (url.includes('/feed/')) return new Response(null, { status: 403 });
+    assert.equal(url, 'https://mariadb.org/category/security/');
+    return new Response('<main><article><h3><a href="/server-security-release/">MariaDB Server Security Release</a></h3>'
+      + '<time datetime="2026-12-15">2026-12-15</time><p>Security updates for MariaDB Server.</p></article></main>');
+  });
+  assert.equal(result['mariadb-news'].items[0].category, 'Security Release');
+  assert.equal(result['mariadb-news'].items[0].url, 'https://mariadb.org/server-security-release/');
+});
+
+test('identifies the Adoptium read-more cards and collects the security article', async () => {
+  const url = 'https://adoptium.net/news/2026/12/temurin-security';
+  const result = await collect(['java-news'], async (target) => {
+    if (target.includes('/news?')) return new Response('<main><article><time datetime="2026-12-15"></time>'
+      + '<h3>Temurin Security Advisory</h3><p>A security update is available.</p><a href="' + url + '">Read more</a></article></main>');
+    assert.equal(target, url);
+    return new Response('<main><article><h1>Temurin Security Advisory</h1><time datetime="2026-12-15"></time><p>Published security advisory.</p></article></main>');
+  });
+  assert.equal(result['java-news'].items[0].url, url);
+  assert.equal(result['java-news'].items[0].publishedAt, '2026-12-15');
+});
+
+test('reads official NGINX website XML without fetching its DTD', async () => {
+  const result = await collect(['nginx-news'], async (url) => {
+    assert.equal(url, 'https://raw.githubusercontent.com/nginx/nginx.org/master/xml/index.xml');
+    return new Response('<!DOCTYPE news SYSTEM "../dtd/news.dtd"><news><years><year href="2026.html" year="2026"/></years>'
+      + '<event date="2026-12-09"><para><link doc="en/download.xml">nginx-1.30.9</link> stable release with vulnerability fixes (CVE-2026-1002).</para></event></news>');
+  });
+  assert.equal(result['nginx-news'].items[0].url, 'https://nginx.org/news.html');
+  assert.equal(result['nginx-news'].items[0].publishedAt, '2026-12-09');
+});
+
+test('uses GitHub release JSON for Kotlin and Kubernetes when Atom feeds fail', async () => {
+  const ids = ['kotlin-github-releases', 'kubernetes-github-releases'];
+  const result = await collect(ids, async (url) => {
+    if (url.endsWith('.atom')) return new Response(null, { status: 404 });
+    if (url.includes('JetBrains/kotlin')) return Response.json([{ html_url: 'https://github.com/JetBrains/kotlin/releases/tag/v2.3.1',
+      tag_name: 'v2.3.1', published_at: '2026-12-15T10:00:00Z', body: 'Security fixes.', draft: false, prerelease: false }]);
+    return Response.json([]);
+  });
+  assert.equal(result[ids[0]].items.length, 1);
+  assert.equal(result[ids[1]].partial, false);
+  assert.deepEqual(result[ids[1]].items, []);
+});
+
+test('records actual failures and keeps rate-limited or deadline-deferred checks queued without losing the previous snapshot', async () => {
+  const first = await collect(['php-github-advisories'], async () => new Response(null, { status: 429, headers: { 'retry-after': '60' } }));
+  assert.equal(first['php-github-advisories'].deferred, true);
+  assert.equal(first['php-github-advisories'].httpStatus, 429);
+  const initialized = updateSecurityAlerts(emptySecurityAlerts, first, timestamp);
+  assert.equal(initialized.sources['php-github-advisories'].delayed, false);
+  assert.equal(initialized.sources['php-github-advisories'].successfulAt, null);
+  assert.equal(initialized.startedAt, null);
+  const failed = await collect(['php-github-advisories'], async () => new Response(null, { status: 502 }));
+  assert.equal(failed['php-github-advisories'].deferred, false);
+  assert.equal(failed['php-github-advisories'].reason, 'HTTP 502');
+  assert.match(failed['php-github-advisories'].endpoint, /api\.github\.com\/repos\/php\/php-src/);
+  const delayed = updateSecurityAlerts(initialized, failed, later);
+  const waiting = updateSecurityAlerts(delayed, first, later);
+  assert.equal(waiting.sources['php-github-advisories'].delayed, true);
+  assert.equal(waiting.sources['php-github-advisories'].reason, 'HTTP 502');
+  const recovered = await collect(['php-github-advisories'], async () => Response.json([]));
+  const next = updateSecurityAlerts(waiting, recovered, later);
+  assert.equal(next.sources['php-github-advisories'].delayed, false);
+  assert.equal(next.sources['php-github-advisories'].successfulAt, later);
+  const skipped = await collectSecurityAlerts({ sources: [byId('php-github-advisories')], now: new Date(later),
+    signal: AbortSignal.abort(), request: () => assert.fail('Should not fetch') });
+  assert.equal(skipped['php-github-advisories'].deferred, true);
+});
+
+test('can check all 102 configured sources in a single healthy scheduled run', async () => {
+  const emptyRss = '<rss version="2.0"><channel></channel></rss>';
+  const emptyAtom = '<feed xmlns="http://www.w3.org/2005/Atom"></feed>';
+  const noticeFeed = '<rss><channel><item><title>Security release</title><link>https://example.test/announcement</link>'
+    + '<pubDate>Tue, 15 Dec 2026 10:00:00 GMT</pubDate><description>Security fixes are available.</description></item></channel></rss>';
+  const fixtures = new Map([
+    ['https://www.php.net/archive/2026.php', phpArchive],
+    ['https://nodejs.org/en/feed/vulnerability.xml', '<rss><channel><item><title>December Security Releases</title><link>https://nodejs.org/en/blog/vulnerability/december-fixture</link><pubDate>Tue, 15 Dec 2026 10:00:00 GMT</pubDate><description>Security releases available. Updates are now available for the supported release lines to address security vulnerabilities.</description></item></channel></rss>'],
+    ['https://groups.google.com/g/golang-announce/feed/rss_v2_0_msgs.xml', noticeFeed],
+    ['https://groups.google.com/g/django-announce/feed/rss_v2_0_msgs.xml', noticeFeed],
+    ['https://go.dev/doc/devel/release', '<main><p>go1.27.5 (released 2026-12-08) includes security fixes.</p></main>'],
+    ['https://www.djangoproject.com/rss/weblog/', emptyRss],
+    ['https://ubuntu.com/security/notices/atom.xml', noticeFeed],
+    ['https://mariadb.org/category/security/feed/', noticeFeed],
+    ['https://www.postgresql.org/about/newsarchive/security/', '<main><h2><a href="/about/news/security-release-123/">PostgreSQL 19.1 Released</a></h2><p>Posted on 2026-12-10 Security</p><p>Security fixes included.</p></main>'],
+    ['https://www.oracle.com/security-alerts/', '<a href="/security-alerts/cpu-dec.html">Critical Security Patch Update December 2026</a>'],
+    ['https://www.oracle.com/security-alerts/cpu-dec.html', '<main><h1>Critical Security Patch Update December 2026</h1><h2>Oracle MySQL</h2><p>MySQL security update.</p></main>'],
+    ['https://dev.mysql.com/community/security/advisories/', '<a href="2026-12-15/">December advisory</a>'],
+    ['https://dev.mysql.com/community/security/advisories/2026-12-15/', '<table><tr><th>CVE ID</th><th>Product</th><th>Supported Versions Affected</th></tr><tr><td>CVE-2026-1001</td><td>MySQL Server</td><td>8.4</td></tr></table>'],
+    ['https://www.sqlite.org/changes.html', '<h3>2026-12-15 (3.55.1)</h3><p>Security fixes.</p>'],
+    ['https://blog.python.org/', '<main><article><h2><a href="/2026/12/security-release/">Python security release</a></h2><time datetime="2026-12-15"></time><p>Security fixes.</p></article></main>'],
+    ['https://adoptium.net/news?tag=temurin', '<main><article><time datetime="2026-12-15"></time><h3>Temurin Security Advisory</h3><p>Published security advisory with information for maintainers.</p><a href="/news/2026/12/temurin-security">Read more</a></article></main>'],
+    ['https://adoptium.net/news/2026/12/temurin-security', '<main><article><h1>Temurin Security Advisory</h1><p>Security advisory for Temurin.</p></article></main>'],
+    ['https://raw.githubusercontent.com/nginx/nginx.org/master/xml/index.xml', '<news><event date="2026-12-15"><para>nginx-1.30.9 security fixes CVE-2026-1003.</para></event></news>'],
+    ['https://httpd.apache.org/security/vulnerabilities_24.html', '<h1>Fixed in Apache HTTP Server 2.4.72</h1><p>Released 2026-12-09 · 1 CVE: 1 critical</p><h3>CVE-2026-1002</h3>'],
+  ]);
+  const request = async (url) => {
+    if (fixtures.has(url)) return new Response(fixtures.get(url));
+    if (url.startsWith('https://api.github.com/')) return Response.json([]);
+    if (url.endsWith('.atom')) return new Response(emptyAtom);
+    if (url.endsWith('.xml') || url.endsWith('.rss') || url.endsWith('/rss') || url.endsWith('/feed/')) return new Response(emptyRss);
+    assert.fail('Unexpected source ' + url);
+  };
+  const updates = await collectSecurityAlerts({ now: new Date(timestamp), signal: AbortSignal.timeout(6_000), request });
+  assert.equal(Object.keys(updates).length, securitySources.length);
+  assert.deepEqual(Object.entries(updates).filter(([, update]) => update.items === null || update.partial || update.deferred), []);
 });

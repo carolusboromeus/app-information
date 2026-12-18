@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 import { releases } from '../lib/catalog.js';
 import { collectSecurityAlerts } from '../lib/security-alerts.js';
 import { securityPrograms, securitySources } from '../lib/security-alert-sources.js';
@@ -186,7 +187,7 @@ test('bounds concurrent lookups and checks all public repository advisories when
   const first = await collectSecurityAlerts({ sources, request, now: new Date(timestamp), signal: AbortSignal.timeout(6_000) });
   assert.equal(called.length, sources.length);
   assert.equal(Object.values(first).filter((update) => update.deferred).length, 0);
-  assert.ok(peak <= 8);
+  assert.equal(peak, 10);
   const previous = Object.fromEntries(Object.keys(first).map((id) => [id, { attemptedAt: timestamp }]));
   const second = await collectSecurityAlerts({ sources, request, previous, now: new Date(later), signal: AbortSignal.timeout(6_000) });
   assert.ok(sources.every(({ id }) => id in first || id in second));
@@ -306,9 +307,8 @@ test('does not re-notify undated advisories while their official source continue
 
 test('deduplicates a Go security release across the announcement list and release history', async () => {
   const response = await collect(['go-announce', 'go-security-history'], async (url) => {
-    if (url.includes('groups.google.com')) return new Response('<rss><channel><item>'
-      + '<title>[security] Go 1.27.5 and Go 1.26.12 are released</title><link>https://groups.google.com/g/golang-announce/c/example</link>'
-      + '<pubDate>Tue, 8 Dec 2026 15:00:00 GMT</pubDate><description>These versions include security fixes.</description></item></channel></rss>');
+    if (url === byId('go-announce').url) return new Response('<main><div><time datetime="2026-12-08"></time>'
+      + '<a href="/g/golang-announce/c/example">[security] Go 1.27.5 and Go 1.26.12 are released</a></div></main>');
     return new Response('<main><p>go1.27.5 (released 2026-12-08) includes security fixes.</p>'
       + '<p>go1.26.12 (released 2026-12-08) includes security fixes.</p></main>');
   });
@@ -358,10 +358,9 @@ test('uses the official Node.js vulnerability RSS and raw publisher article when
   assert.equal(update.items[0].url, post);
 });
 
-test('falls back from the Go mailing list feed to the public discussion archive', async () => {
+test('reads Go pre-announcements directly from the public discussion archive', async () => {
   const group = byId('go-announce').url;
   const result = await collect(['go-announce'], async (url) => {
-    if (url.includes('/feed/')) return new Response(null, { status: 404 });
     if (url === group) return new Response('<main><div><a href="/g/golang-announce/c/message">Go Team</a>'
       + '<a href="/g/golang-announce/c/message">[security] Go 1.27.6 pre-announcement</a>'
       + '<time datetime="2026-12-16T14:00:00Z">Dec 16</time><p>We will release security fixes.</p></div></main>');
@@ -500,7 +499,7 @@ test('records actual failures and keeps rate-limited or deadline-deferred checks
   assert.equal(skipped['php-github-advisories'].deferred, true);
 });
 
-test('can check all 102 configured sources in a single healthy scheduled run', async () => {
+test('checks 102 sources with a slow Go archive and prioritizes the 31 deferred GitHub sources', async () => {
   const emptyRss = '<rss version="2.0"><channel></channel></rss>';
   const emptyAtom = '<feed xmlns="http://www.w3.org/2005/Atom"></feed>';
   const noticeFeed = '<rss><channel><item><title>Security release</title><link>https://example.test/announcement</link>'
@@ -508,7 +507,7 @@ test('can check all 102 configured sources in a single healthy scheduled run', a
   const fixtures = new Map([
     ['https://www.php.net/archive/2026.php', phpArchive],
     ['https://nodejs.org/en/feed/vulnerability.xml', '<rss><channel><item><title>December Security Releases</title><link>https://nodejs.org/en/blog/vulnerability/december-fixture</link><pubDate>Tue, 15 Dec 2026 10:00:00 GMT</pubDate><description>Security releases available. Updates are now available for the supported release lines to address security vulnerabilities.</description></item></channel></rss>'],
-    ['https://groups.google.com/g/golang-announce/feed/rss_v2_0_msgs.xml', noticeFeed],
+    ['https://groups.google.com/g/golang-announce', '<main><div><a href="./g/golang-announce/c/go">[security] Go 1.27.5 and Go 1.26.12 are released</a><time datetime="2026-12-08"></time></div></main>'],
     ['https://groups.google.com/g/django-announce/feed/rss_v2_0_msgs.xml', noticeFeed],
     ['https://go.dev/doc/devel/release', '<main><p>go1.27.5 (released 2026-12-08) includes security fixes.</p></main>'],
     ['https://www.djangoproject.com/rss/weblog/', emptyRss],
@@ -526,14 +525,31 @@ test('can check all 102 configured sources in a single healthy scheduled run', a
     ['https://raw.githubusercontent.com/nginx/nginx.org/master/xml/index.xml', '<news><event date="2026-12-15"><para>nginx-1.30.9 security fixes CVE-2026-1003.</para></event></news>'],
     ['https://httpd.apache.org/security/vulnerabilities_24.html', '<h1>Fixed in Apache HTTP Server 2.4.72</h1><p>Released 2026-12-09 · 1 CVE: 1 critical</p><h3>CVE-2026-1002</h3>'],
   ]);
-  const request = async (url) => {
+  const queued = securitySources.filter(({ repository }) => repository).slice(-31);
+  const previous = Object.fromEntries(queued.map(({ id }) => [id, { attemptedAt: timestamp, deferred: true }]));
+  const calls = [];
+  let active = 0;
+  let peak = 0;
+  const request = async (url, { signal }) => {
+    calls.push(url);
+    peak = Math.max(peak, ++active);
+    try {
+      await delay(url === byId('go-announce').url ? 3_700 : 5, null, { signal });
+    } finally {
+      active--;
+    }
     if (fixtures.has(url)) return new Response(fixtures.get(url));
     if (url.startsWith('https://api.github.com/')) return Response.json([]);
     if (url.endsWith('.atom')) return new Response(emptyAtom);
     if (url.endsWith('.xml') || url.endsWith('.rss') || url.endsWith('/rss') || url.endsWith('/feed/')) return new Response(emptyRss);
     assert.fail('Unexpected source ' + url);
   };
-  const updates = await collectSecurityAlerts({ now: new Date(timestamp), signal: AbortSignal.timeout(6_000), request });
+  const updates = await collectSecurityAlerts({ previous, now: new Date(timestamp), signal: AbortSignal.timeout(12_000), request });
+  assert.equal(peak, 10);
+  assert.equal(calls.filter((url) => url === byId('go-announce').url).length, 1);
+  assert.ok(calls.slice(0, 10).includes(byId('go-announce').url));
+  const githubCalls = calls.filter((url) => /^https:\/\/(?:api\.)?github\.com\//.test(url));
+  assert.deepEqual(githubCalls.slice(0, 31), queued.map(({ url }) => url));
   assert.equal(Object.keys(updates).length, securitySources.length);
   assert.deepEqual(Object.entries(updates).filter(([, update]) => update.items === null || update.partial || update.deferred), []);
 });
@@ -604,12 +620,11 @@ test('parses relative Google Groups links, plain short dates and schedules witho
   const calls = [];
   const result = await collect([id], async (url) => {
     calls.push(url);
-    if (url.includes('/feed/')) return new Response(null, { status: 404 });
     return new Response('<main><div><span>Dec 2</span><a href="./g/golang-announce/c/abc">'
       + '<span>[security] Go 1.27.5 and Go 1.26.12 pre-announcement</span>'
       + '<span>We plan to issue Go 1.27.5 and Go 1.26.12 on Tuesday, December 8.</span></a></div></main>');
   });
-  assert.equal(calls.length, 2);
+  assert.deepEqual(calls, [byId(id).url]);
   const alert = result[id].items[0];
   assert.equal(alert.url, 'https://groups.google.com/g/golang-announce/c/abc');
   assert.equal(alert.title, '[security] Go 1.27.5 and Go 1.26.12 pre-announcement');
@@ -625,7 +640,7 @@ test('keeps Go pre-announcement warning if only published release history is rea
     : new Response('<main><p>go1.27.5 (released 2026-12-08) includes security fixes.</p></main>'));
   assert.equal(result[id].items.length, 1);
   assert.equal(result[id].partial, true);
-  assert.equal(result[id].attempts.length, 2);
+  assert.equal(result[id].attempts.length, 1);
   assert.equal(result[id].endpoint, byId(id).url);
   assert.equal(updateSecurityAlerts(emptySecurityAlerts, result, timestamp).sources[id].delayed, true);
 });
@@ -655,6 +670,112 @@ test('reserves a first GitHub API check for every repository before spending quo
     return new Response(null, { status: 503 });
   };
   await collectSecurityAlerts({ sources, request, now: new Date(timestamp), signal: AbortSignal.timeout(6_000) });
+  assert.equal(new Set(checked.slice(0, sources.length)).size, sources.length);
   assert.equal(checked.length, 45);
   assert.equal(new Set(checked).size, sources.length);
+});
+
+test('shares Oracle results after MySQL 403 and skips Java-only CVEs and expired advisories', async () => {
+  const ids = ['mysql-alerts', 'mysql-community'];
+  const urls = [];
+  const oracle = byId('mysql-alerts').url;
+  const updates = await collect(ids, async (url) => {
+    urls.push(url);
+    if (url === byId('mysql-community').url) return new Response(null, { status: 403 });
+    if (url === oracle) return new Response('<table>'
+      + '<tr><td><a href="alert-CVE-2026-91403.html">Alert for CVE-2026-91403</a></td><td>Rev 1, 21 October 2026</td></tr>'
+      + '<tr><td><a href="old.html">Critical Patch Update - July 2026</a></td><td>20 August 2026</td></tr>'
+      + '<tr><td><a href="cpuoct2026.html">Critical Patch Update - October 2026</a></td><td>20 October 2026</td></tr></table>');
+    if (url === 'https://www.oracle.com/a/tech/docs/security-alerts/cve-2026-91403csaf.json') {
+      return Response.json({ document: { publisher: { name: 'Oracle' } }, vulnerabilities: [{ cve: 'CVE-2026-91403' }],
+        product_tree: { branches: [{ category: 'vendor', name: 'Oracle',
+          branches: [{ category: 'product_name', name: 'Oracle Java SE' }] }] } });
+    }
+    if (url === oracle + 'cpuoct2026.html') return new Response('<main><h1>Critical Patch Update</h1>'
+      + '<table><tr><td>MySQL Server, versions 8.4.0-8.4.12</td></tr></table><h3>Risk Matrix Content</h3></main>');
+    throw new DOMException('timeout', 'TimeoutError');
+  });
+  assert.equal(urls.length, 4);
+  assert.equal(new Set(urls).size, 4);
+  for (const id of ids) {
+    assert.equal(updates[id].partial, false);
+    assert.deepEqual(updates[id].items.map((item) => item.url), [oracle + 'cpuoct2026.html']);
+  }
+  const baseline = updateSecurityAlerts(emptySecurityAlerts, updates, timestamp);
+  assert.equal(Object.keys(baseline.entries).length, 1);
+  assert.equal(updateSecurityAlerts(baseline, updates, later).pending.length, 0);
+});
+
+test('uses MySQL CSAF products and falls back to HTML for invalid, missing or mismatched Oracle records', async () => {
+  const id = 'mysql-alerts';
+  const index = byId(id).url;
+  const doc = { document: { publisher: { name: 'Oracle' } }, vulnerabilities: [{ cve: 'CVE-2026-12345' }],
+    product_tree: { full_product_names: [{ name: 'Oracle MySQL Server' }] } };
+  for (const data of [doc, null, {}, { ...doc, vulnerabilities: [{ cve: 'CVE-2026-99999' }] }]) {
+    let detailCalls = 0;
+    const updates = await collect([id], async (url) => {
+      if (url === index) return new Response('<a href="alert-cve-2026-12345.html">Alert for CVE-2026-12345</a>');
+      if (url.endsWith('.json')) return data ? Response.json(data) : new Response(null, { status: 404 });
+      detailCalls++;
+      return new Response('<h1>Alert for CVE-2026-12345</h1><h2>MySQL Server</h2>');
+    });
+    assert.equal(detailCalls, data === doc ? 0 : 1);
+    assert.equal(updates[id].partial, false);
+    assert.deepEqual(updates[id].items[0].cves, ['CVE-2026-12345']);
+  }
+});
+
+test('retries Go once after a transient failure, without calling the retired RSS endpoint', async () => {
+  const calls = [];
+  const updates = await collect(['go-announce'], async (url) => {
+    calls.push(url);
+    if (calls.length === 1) throw new DOMException('timeout', 'TimeoutError');
+    return new Response('<main><div><span>Dec 2</span><a href="./g/golang-announce/c/a">'
+      + '[security] Go 1.27.5 and Go 1.26.12 are released</a></div></main>');
+  });
+  assert.deepEqual(calls, [byId('go-announce').url, byId('go-announce').url]);
+  assert.equal(updates['go-announce'].partial, false);
+});
+
+test('reports separate quota and time deferrals including elapsed time', async () => {
+  const quota = await collect(['php-github-advisories'], async () => new Response(null, { status: 429 }));
+  const deadline = await collectSecurityAlerts({ sources: [byId('go-announce')], signal: AbortSignal.abort() });
+  let time = Date.parse(timestamp);
+  const report = await runSecurityAlertSync({
+    store: memoryStore(), now: () => new Date(time),
+    collect: async () => {
+      time += 55_000;
+      return { ...quota, ...deadline, ok: { items: [] } };
+    },
+  });
+  assert.equal(report.durationMs, 55_000);
+  assert.equal(report.checked, 1);
+  assert.equal(report.failed, 0);
+  assert.equal(report.deferred, 2);
+  assert.deepEqual(report.deferredByReason, { timeBudget: 1, githubRateLimit: 1 });
+});
+
+test('reserves time for Telegram and keeps pending messages when the send window closes', async (t) => {
+  const store = memoryStore();
+  let time = Date.parse(timestamp);
+  const budgets = [];
+  t.mock.method(AbortSignal, 'timeout', (ms) => {
+    budgets.push(ms);
+    return new AbortController().signal;
+  });
+  const job = { store, now: () => new Date(time), collect: async () => ({ initial: { items: [] } }) };
+  await runSecurityAlertSync(job);
+  const item = { id: 'notice', programs: ['go'], category: 'Security Advisory', title: 'Notice',
+    url: 'https://go.dev/', publishedAt: later };
+  time = Date.parse(later);
+  const late = await runSecurityAlertSync({ ...job, collect: async () => {
+    time += 64_000;
+    return { initial: { items: [item] } };
+  }, send: () => assert.fail('Too late to send') });
+  assert.equal(late.pending, 1);
+  let sends = 0;
+  const delivered = await runSecurityAlertSync({ ...job, send: async () => { sends++; } });
+  assert.deepEqual(budgets, [55_000, 55_000, 35_000]);
+  assert.equal(sends, 1);
+  assert.equal(delivered.pending, 0);
 });

@@ -2,19 +2,19 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { collectContent } from '../lib/content.js';
 import { runContentSync, runReleaseSync, telegramMessages } from '../lib/sync.js';
-import { contentFile, releaseFile, SnapshotConflict } from '../lib/storage.js';
+import { contentJob, releaseJob, SnapshotConflict } from '../lib/storage.js';
 
 function memoryStore() {
   const entries = new Map();
   let sequence = 1;
   return {
     async read(path, initial) {
-      return structuredClone(entries.get(path) ?? { value: initial, etag: null });
+      return structuredClone(entries.get(path) ?? { value: initial, revision: null });
     },
-    async write(path, value, etag) {
-      if ((entries.get(path)?.etag ?? null) !== etag) throw new SnapshotConflict();
-      const next = String(sequence++);
-      entries.set(path, { value: structuredClone(value), etag: next });
+    async write(path, value, revision) {
+      if ((entries.get(path)?.revision ?? null) !== revision) throw new SnapshotConflict();
+      const next = sequence++;
+      entries.set(path, { value: structuredClone(value), revision: next });
       return next;
     },
   };
@@ -32,7 +32,7 @@ test('establishes a baseline, queues before sending, retries, and suppresses rep
     store, catalog,
     collect: async () => [{ id: 'php', release: version ? { version, url } : null }],
     send: async (message) => {
-      assert.equal((await store.read(releaseFile)).value.pending.length, 1);
+      assert.equal((await store.read(releaseJob)).value.pending.length, 1);
       if (shouldFail) throw new Error('Network failure');
       delivered.push(message);
     },
@@ -41,12 +41,12 @@ test('establishes a baseline, queues before sending, retries, and suppresses rep
   version = '8.5.2';
   shouldFail = true;
   assert.equal((await run()).deliveryFailed, true);
-  assert.equal((await store.read(releaseFile)).value.pending.length, 1);
+  assert.equal((await store.read(releaseJob)).value.pending.length, 1);
   version = null;
   shouldFail = false;
   assert.equal((await run()).sent, 1);
   assert.match(delivered[0], /PHP.*8\.5\.1 → 8\.5\.2/);
-  const { value } = await store.read(releaseFile);
+  const { value } = await store.read(releaseJob);
   assert.equal(value.entries.php.release.version, '8.5.2');
   assert.equal(value.entries.php.delayed, true);
   assert.equal(value.pending.length, 0);
@@ -77,7 +77,7 @@ test('concurrent release checks acquire at most one lease', async () => {
   assert.deepEqual(await runReleaseSync(job), { busy: true });
   release();
   await original;
-  assert.equal((await store.read(releaseFile)).value.lock, null);
+  assert.equal((await store.read(releaseJob)).value.lock, null);
 });
 
 test('merges duplicate channels and sends every pending item within message limits', () => {
@@ -103,7 +103,7 @@ test('adds details to a legacy snapshot and queues version-specific Telegram lin
   let cveSourceFailed = false;
   const cached = { record: { status: 'published', summary: 'Stored vulnerability overview.' } };
   const legacy = { entries: { php: { baseline: version, release: { version, url }, successfulAt: storedAt } }, pending: [], lock: null };
-  await store.write(releaseFile, legacy, null);
+  await store.write(releaseJob, legacy, null);
   const run = () => runReleaseSync({
     store, catalog, origin, now,
     collect: async () => [{ id: 'php', release: { version, url } }],
@@ -122,7 +122,7 @@ test('adds details to a legacy snapshot and queues version-specific Telegram lin
       return { 'CVE-2026-1000': cached };
     },
     send: async (message) => {
-      const { value } = await store.read(releaseFile);
+      const { value } = await store.read(releaseJob);
       assert.equal(value.pending[0].version, version);
       sent.push(message);
     },
@@ -130,8 +130,8 @@ test('adds details to a legacy snapshot and queues version-specific Telegram lin
   const backfill = await run();
   assert.equal(backfill.detailsChecked, 1);
   assert.equal(backfill.sent, 0);
-  assert.equal((await store.read(releaseFile)).value.entries.php.details.version, version);
-  assert.deepEqual((await store.read(releaseFile)).value.cveRecords, { 'CVE-2026-1000': cached });
+  assert.equal((await store.read(releaseJob)).value.entries.php.details.version, version);
+  assert.deepEqual((await store.read(releaseJob)).value.cveRecords, { 'CVE-2026-1000': cached });
   cveSourceFailed = true;
   version = '8.5.5';
   await run();
@@ -139,7 +139,7 @@ test('adds details to a legacy snapshot and queues version-specific Telegram lin
   assert.match(sent[0], /https:\/\/app-information\.vercel\.app\/releases\/php\?version=8\.5\.5/);
 
   assert.doesNotMatch(sent[0], /Stored vulnerability overview/);
-  assert.deepEqual((await store.read(releaseFile)).value.cveRecords, { 'CVE-2026-1000': cached });
+  assert.deepEqual((await store.read(releaseJob)).value.cveRecords, { 'CVE-2026-1000': cached });
 
   version = '8.5.6';
   sourceFailed = true;
@@ -148,7 +148,7 @@ test('adds details to a legacy snapshot and queues version-specific Telegram lin
   assert.equal(delayed.detailsFailed, 1);
   assert.match(sent[1], /version=8\.5\.6/);
   assert.doesNotMatch(sent[1], /CVE-2026/);
-  assert.equal((await store.read(releaseFile)).value.entries.php.details, undefined);
+  assert.equal((await store.read(releaseJob)).value.entries.php.details, undefined);
 
   const [queued] = telegramMessages([{ id: 'php:8.5.2', channel: 'Stable', name: 'PHP', previousVersion: '8.5.1', version: '8.5.2', url }], 4096, origin);
   assert.match(queued.text, /\/releases\/php\?version=8\.5\.2/);
@@ -165,7 +165,7 @@ test('failed content sync keeps the prior result for only the failed source', as
     jdih: { type: 'news', name: 'JDIH', items: null },
     nist: { type: 'news', name: 'NIST', items: [{ title: 'Draft' }] },
   }) });
-  const { value } = await store.read(contentFile);
+  const { value } = await store.read(contentJob);
   assert.equal(result.failed, 1);
   assert.deepEqual(value.sources.jdih.items, previous);
   assert.equal(value.sources.jdih.delayed, true);
@@ -192,7 +192,7 @@ test('retains CISA articles and records a delay when both official endpoints ret
   } });
   assert.deepEqual(requests, ['https://www.cisa.gov/news.xml', 'https://www.cisa.gov/news-events/news']);
   assert.deepEqual(report, { checked: 1, failed: 1 });
-  const { value } = await store.read(contentFile);
+  const { value } = await store.read(contentJob);
   assert.deepEqual(value.sources.cisa.items, previous);
   assert.equal(value.sources.cisa.delayed, true);
   assert.equal(value.sources.cisa.successfulAt, savedAt);
@@ -213,7 +213,7 @@ test('partial content sync merges new policies and preserves the last complete c
   const attempted = '2026-12-11T00:00:00.000Z';
   await run([historical, previous], false, baseline);
   assert.deepEqual(await run([updated, added], true, attempted), { checked: 1, failed: 1 });
-  const partial = (await store.read(contentFile)).value;
+  const partial = (await store.read(contentJob)).value;
   assert.equal(partial.checkedAt, attempted);
   assert.equal(partial.sources.jdih.successfulAt, baseline);
   assert.equal(partial.sources.jdih.delayed, true);
@@ -221,7 +221,7 @@ test('partial content sync merges new policies and preserves the last complete c
 
   const completed = '2026-12-12T00:00:00.000Z';
   assert.deepEqual(await run([updated, added], false, completed), { checked: 1, failed: 0 });
-  const full = (await store.read(contentFile)).value.sources.jdih;
+  const full = (await store.read(contentJob)).value.sources.jdih;
   assert.equal(full.successfulAt, completed);
   assert.equal(full.delayed, false);
   assert.deepEqual(full.items, [updated, added]);

@@ -1,20 +1,18 @@
 import Collection from './collection.js';
 import { DashboardHeader } from './dashboard.js';
-import { contentItems, contentSources } from '../lib/content-items.js';
-import { contentFile, viewSnapshot } from '../lib/storage.js';
-import { emptyContent } from '../lib/sync.js';
+import { contentSources } from '../lib/content-items.js';
+import { dashboardList } from '../lib/dashboard-data.js';
 
-export default async function ContentPage({ type, title, description, collectionTitle, filters, filterLabel }) {
-  const { value, unavailable } = await viewSnapshot(contentFile, emptyContent);
-  const delayed = contentSources(value, type).filter((source) => source.delayed);
-  const items = contentItems(value, type);
+export default async function ContentPage({ type, title, description, collectionTitle, searchParams, filterLabel }) {
+  const { checkedAt, sources, unavailable, filters, items, ...pagination } = await dashboardList(type, await searchParams);
+  const delayed = contentSources({ sources }, type).filter((source) => source.delayed);
   return (
     <>
-      <DashboardHeader title={title} description={description} checkedAt={value.checkedAt}
+      <DashboardHeader title={title} description={description} checkedAt={checkedAt}
         unavailable={unavailable} delayed={delayed.length > 0} />
       {delayed.length > 0 && <p className="inline-status" role="status">Update delayed for {delayed.map((source) => source.name).join(', ')}. The last available results are shown.</p>}
-      <Collection title={collectionTitle} type={type} items={items} filterLabel={filterLabel} filters={filters}
-        emptyMessage={unavailable ? 'Results are temporarily unavailable.' : !value.checkedAt ? 'Results will appear after the first scheduled update.' : type === 'events' ? 'No upcoming events are listed.' : 'No news is available yet.'} />
+      <Collection title={collectionTitle} type={type} items={items} pagination={pagination} filterLabel={filterLabel} filters={filters}
+        emptyMessage={unavailable ? 'Results are temporarily unavailable.' : !checkedAt ? 'Results will appear after the first scheduled update.' : type === 'events' ? 'No upcoming events are listed.' : 'No news is available yet.'} />
     </>
   );
 }

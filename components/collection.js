@@ -1,6 +1,7 @@
 'use client';
 
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, useTransition } from 'react';
+import { useRouter } from 'next/navigation';
 import { formatCheck, formatDate } from './dashboard.js';
 import { releaseColumns, sortReleases } from './release-sort.js';
 
@@ -252,34 +253,57 @@ function Pagination({ count, page, size, onChange }) {
   );
 }
 
-const contentPageSize = 20;
-
-export default function Collection({ title, type, items, emptyMessage, filters, filterLabel, programs = [] }) {
-  const [query, setQuery] = useState('');
-  const [filter, setFilter] = useState('');
+export default function Collection({ title, type, items, emptyMessage, filters, filterLabel, programs = [], pagination }) {
+  const router = useRouter();
+  const [pending, startTransition] = useTransition();
+  const timer = useRef(null);
+  const [options, setOptions] = useState(pagination?.options ?? { query: '', filter: '', selectedPrograms: [] });
+  const { query, filter, selectedPrograms } = options;
   const [channel, setChannel] = useState('');
-  const [selectedPrograms, setSelectedPrograms] = useState([]);
-  const [page, setPage] = useState(1);
   const [sort, setSort] = useState({ column: '', direction: 'ascending' });
   const isReleases = type === 'releases';
   const isAlerts = type === 'security-alerts';
   const channels = isReleases ? [...new Set(items.map((item) => item.channel))].sort() : [];
   const sortedColumn = releaseColumns.find(({ key }) => key === sort.column);
   const search = query.trim().toLowerCase();
-  const visible = items.filter((item) => {
-    const keys = [item.name, item.title, item.source, item.version, item.channel, item.category, item.region, item.location,
-      item.summary, item.programNames, item.cves?.join(' ')];
-    const filterMatch = !filter || (filter === 'Online' ? item.online : (type === 'events' ? item.region : item.category) === filter);
-    const channelMatch = !isReleases || !channel || item.channel === channel;
-    const programMatch = !isAlerts || !selectedPrograms.length || item.programs.some((id) => selectedPrograms.includes(id));
-    return filterMatch && channelMatch && programMatch && (!search || keys.some((value) => value?.toLowerCase().includes(search)));
+  const visible = !isReleases ? items : items.filter((item) => {
+    const keys = [item.name, item.version, item.channel, item.category];
+    return (!filter || item.category === filter) && (!channel || item.channel === channel)
+      && (!search || keys.some((value) => value?.toLowerCase().includes(search)));
   });
   const orderedReleases = isReleases ? sortReleases(visible, sort) : visible;
-  const currentPage = Math.min(page, Math.max(1, Math.ceil(visible.length / contentPageSize)));
-  const pageItems = visible.slice((currentPage - 1) * contentPageSize, currentPage * contentPageSize);
+  const count = pagination?.count ?? visible.length;
+
+  useEffect(() => () => clearTimeout(timer.current), []);
+  useEffect(() => {
+    // Restore filters on history navigation without overwriting a search being typed.
+    if (pagination && !pending && !timer.current) setOptions(pagination.options);
+  }, [pagination, pending]);
+
+  function change(patch, page = 1) {
+    const next = { ...options, ...patch, page };
+    setOptions(next);
+    if (isReleases) return;
+    clearTimeout(timer.current);
+    const navigate = () => {
+      timer.current = null;
+      const params = new URLSearchParams();
+      if (next.query) params.set('q', next.query);
+      if (next.filter) params.set('filter', next.filter);
+      for (const id of next.selectedPrograms) params.append('program', id);
+      if (page > 1) params.set('page', String(page));
+      const href = '/' + type + (params.size ? '?' + params : '');
+      startTransition(() => {
+        if (patch) router.replace(href, { scroll: false });
+        else router.push(href, { scroll: false });
+      });
+    };
+    if (patch?.query) timer.current = setTimeout(navigate, 300);
+    else navigate();
+  }
 
   function changePage(next) {
-    setPage(next);
+    change(null, next);
     document.getElementById('collection-title')?.scrollIntoView?.({ block: 'start' });
   }
 
@@ -291,29 +315,30 @@ export default function Collection({ title, type, items, emptyMessage, filters, 
   }
 
   return (
-    <section className={isAlerts ? "collection alerts-collection" : "collection"} aria-labelledby="collection-title">
+    <section className={isAlerts ? "collection alerts-collection" : "collection"} aria-labelledby="collection-title" aria-busy={pending}>
       <div className="collection-heading">
         <div>
           <h2 id="collection-title">{title}</h2>
           <p role="status">
-            {visible.length} {visible.length === 1 ? 'result' : 'results'}
+            {count} {count === 1 ? 'result' : 'results'}
             {isReleases && sortedColumn && <span className="sr-only">. Sorted by {sortedColumn.label}, {sort.direction}.</span>}
           </p>
         </div>
         <div className="collection-controls">
           <label>
             <span>Search</span>
-            <input type="search" placeholder={isAlerts ? "Search alerts" : "Search " + type} value={query} onChange={(event) => { setQuery(event.target.value); setPage(1); }} />
+            <input type="search" placeholder={isAlerts ? "Search alerts" : "Search " + type} value={query} maxLength={200}
+              onChange={(event) => change({ query: event.target.value })} />
           </label>
           <label>
             <span>{filterLabel}</span>
-            <select value={filter} onChange={(event) => { setFilter(event.target.value); setPage(1); }}>
+            <select value={filter} onChange={(event) => change({ filter: event.target.value })}>
               <option value="">All {filterLabel === "Category" ? "categories" : "regions"}</option>
               {filters.map((value) => <option key={value}>{value}</option>)}
             </select>
           </label>
           {isAlerts && <ProgramFilter programs={programs} selected={selectedPrograms}
-            onChange={(selection) => { setSelectedPrograms(selection); setPage(1); }} />}
+            onChange={(selectedPrograms) => change({ selectedPrograms })} />}
           {isReleases && (
             <>
               <label>
@@ -343,13 +368,13 @@ export default function Collection({ title, type, items, emptyMessage, filters, 
         </div>
       </div>
       {visible.length === 0 ? (
-        <div className="empty-state">{items.length ? 'No results match your filters.' : emptyMessage}</div>
+        <div className="empty-state">{items.length || (pagination?.available && (search || filter || selectedPrograms.length)) ? 'No results match your filters.' : emptyMessage}</div>
       ) : isReleases ? (
         <><ReleaseTable items={orderedReleases} sort={sort} onSort={toggleSort} /><ReleaseCards items={orderedReleases} /></>
       ) : (
         <>
-          <ContentList items={pageItems} events={type === 'events'} alerts={isAlerts} />
-          <Pagination count={visible.length} page={currentPage} size={contentPageSize} onChange={changePage} />
+          <ContentList items={items} events={type === 'events'} alerts={isAlerts} />
+          <Pagination count={count} page={pagination.options.page} size={pagination.pageSize} onChange={changePage} />
         </>
       )}
     </section>

@@ -4,8 +4,7 @@ import { releases } from '../../../lib/catalog.js';
 import { mysqlDownloadsUrl } from '../../../lib/mysql-releases.js';
 import { cveRecordUrl, isCve } from '../../../lib/release-advisories.js';
 import { releaseDetailsPath, releaseNotesLink, securityIndexes } from '../../../lib/release-detail-links.js';
-import { releaseFile, viewSnapshot } from '../../../lib/storage.js';
-import { emptyReleases } from '../../../lib/sync.js';
+import { releaseDetail } from '../../../lib/dashboard-data.js';
 
 export const dynamic = 'force-dynamic';
 
@@ -84,8 +83,7 @@ export default async function ReleaseDetailsPage({ params, searchParams }) {
   const [{ id }, query] = await Promise.all([params, searchParams]);
   const item = releases.find((item) => item.id === id);
   if (!item) notFound();
-  const { value, unavailable } = await viewSnapshot(releaseFile, emptyReleases);
-  const entry = value.entries[id];
+  const { entry, cveRecords, unavailable } = await releaseDetail(id);
   const release = entry?.release;
   const channel = item.channel ?? 'Stable';
   const superseded = typeof query?.version === 'string' && release && query.version !== release.version;
@@ -130,8 +128,8 @@ export default async function ReleaseDetailsPage({ params, searchParams }) {
               {item.source === 'ubuntu' && <p className="mt-4 text-sm text-[var(--muted)]">Ubuntu publishes security updates for individual packages. Check the notices for the packages and versions installed.</p>}
               {detail?.attemptedAt && <p className="mt-4 text-sm text-[var(--muted)]">Security check attempted <time dateTime={detail.attemptedAt}>{formatDate(detail.attemptedAt)}</time>.</p>}
               <div className="mt-4 grid gap-4 md:grid-cols-2">
-                <AdvisoryList id="fixed" title="Fixed in this release" group={detail?.fixed} cveRecords={value.cveRecords} />
-                <AdvisoryList id="affected" title="Affects this version" group={detail?.affected} cveRecords={value.cveRecords} />
+                <AdvisoryList id="fixed" title="Fixed in this release" group={detail?.fixed} cveRecords={cveRecords} />
+                <AdvisoryList id="affected" title="Affects this version" group={detail?.affected} cveRecords={cveRecords} />
               </div>
             </>
           )}

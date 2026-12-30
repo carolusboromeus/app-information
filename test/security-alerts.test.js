@@ -5,7 +5,7 @@ import { releases } from '../lib/catalog.js';
 import { collectSecurityAlerts } from '../lib/security-alerts.js';
 import { securityPrograms, securitySources } from '../lib/security-alert-sources.js';
 import { emptySecurityAlerts, runSecurityAlertSync, updateSecurityAlerts, securityAlertMessages } from '../lib/security-alert-sync.js';
-import { securityAlertFile, SnapshotConflict } from '../lib/storage.js';
+import { securityAlertJob, SnapshotConflict } from '../lib/storage.js';
 
 const timestamp = '2026-12-16T22:00:00.000Z';
 const later = '2026-12-17T16:00:00.000Z';
@@ -126,15 +126,15 @@ function memoryStore() {
   let sequence = 0;
   return {
     async read(path, initial) {
-      assert.equal(path, securityAlertFile);
-      return structuredClone(snapshot ?? { value: initial, etag: null });
+      assert.equal(path, securityAlertJob);
+      return structuredClone(snapshot ?? { value: initial, revision: null });
     },
-    async write(path, value, etag) {
-      assert.equal(path, securityAlertFile);
-      if ((snapshot?.etag ?? null) !== etag) throw new SnapshotConflict();
-      const nextEtag = String(++sequence);
-      snapshot = { value: structuredClone(value), etag: nextEtag };
-      return nextEtag;
+    async write(path, value, revision) {
+      assert.equal(path, securityAlertJob);
+      if ((snapshot?.revision ?? null) !== revision) throw new SnapshotConflict();
+      const nextRevision = ++sequence;
+      snapshot = { value: structuredClone(value), revision: nextRevision };
+      return nextRevision;
     },
   };
 }
@@ -150,7 +150,7 @@ test('persists the alert outbox before Telegram, retries delivery, and avoids re
     store, now: () => new Date(time),
     collect: async () => ({ php: { ...fixture, items } }),
     send: async (message) => {
-      assert.equal((await store.read(securityAlertFile)).value.pending.length, 1);
+      assert.equal((await store.read(securityAlertJob)).value.pending.length, 1);
       if (fail) throw new Error('Telegram unavailable');
       messages.push(message);
     },
@@ -162,13 +162,13 @@ test('persists the alert outbox before Telegram, retries delivery, and avoids re
   const failed = await runSecurityAlertSync(job);
   assert.equal(failed.deliveryFailed, true);
   assert.equal(failed.pending, 1);
-  assert.equal((await store.read(securityAlertFile)).value.lock, null);
+  assert.equal((await store.read(securityAlertJob)).value.lock, null);
   fail = false;
   items = null;
   assert.equal((await runSecurityAlertSync(job)).sent, 1);
   assert.equal((await runSecurityAlertSync(job)).sent, 0);
   assert.equal(messages.length, 1);
-  assert.equal((await store.read(securityAlertFile)).value.pending.length, 0);
+  assert.equal((await store.read(securityAlertJob)).value.pending.length, 0);
 });
 
 test('bounds concurrent lookups and checks all public repository advisories when capacity is available', async () => {
@@ -237,7 +237,7 @@ test('only establishes the initial baseline after a usable source response', asy
   assert.equal(initialized.pending.length, 0);
 });
 
-test('concurrent security checks acquire one Blob lease before pulling and delivering', async () => {
+test('concurrent security checks acquire one database lease before pulling and delivering', async () => {
   const store = memoryStore();
   let release;
   let entered;
@@ -253,7 +253,7 @@ test('concurrent security checks acquire one Blob lease before pulling and deliv
   assert.deepEqual(await runSecurityAlertSync(job), { busy: true });
   release();
   await running;
-  assert.equal((await store.read(securityAlertFile)).value.lock, null);
+  assert.equal((await store.read(securityAlertJob)).value.lock, null);
 });
 
 test('does not notify an older article discovered after a completed baseline', async () => {
